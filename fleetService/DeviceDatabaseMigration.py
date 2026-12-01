@@ -9,7 +9,6 @@
 import hashlib
 import json
 import os
-import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -74,6 +73,42 @@ class DeviceDatabaseMigration:
                     marks = ",".join("?" for _ in range(columns))
                     dest.executemany("INSERT INTO \"" + safe + "\" VALUES (" + marks + ")", rows)
             dest.commit()
+
+    def restore(self, manifest_path, target_path):
+        """manifest_path 为迁移清单；target_path 为恢复旧库路径；按清单哈希验证后原子写入。"""
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        target = Path(target_path).resolve()
+        if target.exists() and not self.overwrite:
+            raise FileExistsError(str(target))
+        inventory = Path(manifest["inventory"])
+        commands = Path(manifest["commands"])
+        with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+            tmp = Path(temp) / target.name
+            dest = sqlite3.connect(str(tmp))
+            try:
+                for source_path, tables in ((inventory, self.INVENTORY_TABLES),
+                                            (commands, self.COMMAND_TABLES)):
+                    with sqlite3.connect(str(source_path)) as source:
+                        for table in tables:
+                            schema = source.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                            if not schema or not schema[0]:
+                                raise ValueError("拆分库缺少表：" + table)
+                            dest.execute(schema[0])
+                            rows = source.execute("SELECT * FROM \"" + table + "\" ORDER BY rowid").fetchall()
+                            if rows:
+                                marks = ",".join("?" for _ in rows[0])
+                                dest.executemany("INSERT INTO \"" + table + "\" VALUES (" + marks + ")", rows)
+                            expected = manifest["checks"][table]["sourceHash"]
+                            if self._rows_hash(rows) != expected:
+                                raise ValueError("恢复表校验失败：" + table)
+                dest.commit()
+            finally:
+                dest.close()
+            if target.exists():
+                target.unlink()
+            os.replace(tmp, target)
+        return {"target": str(target), "verified": True,
+                "sha256": self._file_hash(target), "sourceSha256": manifest.get("sourceSha256")}
 
     def _checks(self, source, inventory, commands):
         """source/inventory/commands 为源库和两个临时拆分库；返回逐表校验结果。"""

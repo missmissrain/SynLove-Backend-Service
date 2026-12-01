@@ -16,10 +16,22 @@ from fleetService.DeviceDatabaseMigration import DeviceDatabaseMigration
 def main():
     """无参数；解析命令行、执行迁移并打印 manifest。"""
     parser = argparse.ArgumentParser(description="拆分 SynLove 设备数据库")
-    parser.add_argument("--source", required=True, help="旧 devices.sqlite 路径")
-    parser.add_argument("--output", required=True, help="拆分产物目录")
+    parser.add_argument("--source", help="旧 devices.sqlite 路径")
+    parser.add_argument("--output", required=True, help="拆分产物目录或拆分目录")
+    parser.add_argument("--restore-manifest", help="从迁移 manifest 恢复旧库到 --output")
     parser.add_argument("--overwrite", action="store_true", help="覆盖已存在产物")
     args = parser.parse_args()
+    if args.restore_manifest:
+        if not args.source:
+            parser.error("恢复模式需要 --source 指定恢复目标旧库")
+        print("开始设备数据库恢复…", flush=True)
+        result = DeviceDatabaseMigration(args.source, Path(args.restore_manifest).parent,
+                                          args.overwrite).restore(args.restore_manifest, args.source)
+        print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
+        print("设备数据库恢复完成", flush=True)
+        return 0
+    if not args.source:
+        parser.error("拆分模式需要 --source 指定旧 devices.sqlite")
     print("开始设备数据库拆分…", flush=True)
     manifest = DeviceDatabaseMigration(args.source, args.output, args.overwrite).migrate()
     print(json.dumps(manifest, ensure_ascii=False, indent=2), flush=True)

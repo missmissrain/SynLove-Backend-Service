@@ -57,6 +57,33 @@ class DeviceDatabaseMigrationTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 DeviceDatabaseMigration(source, out).migrate()
 
+    def test_restore_rebuilds_legacy_tables_with_manifest_hashes(self):
+        """拆分产物可恢复为旧表结构，逐表哈希与迁移清单一致。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "devices.sqlite"
+            db = sqlite3.connect(source)
+            db.executescript("""
+            CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT);
+            CREATE TABLE pairs(code TEXT PRIMARY KEY,deviceId TEXT,expires REAL);
+            CREATE TABLE messages(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,delivered INTEGER);
+            CREATE TABLE nonces(id TEXT PRIMARY KEY,expires REAL,reply TEXT);
+            CREATE TABLE commands(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,state TEXT,result TEXT,created REAL);
+            INSERT INTO devices VALUES('d1','测试');
+            INSERT INTO commands VALUES('c1','d1','{}','queued',NULL,1.0);
+            """)
+            db.commit()
+            db.close()
+            split = root / "split"
+            migration = DeviceDatabaseMigration(source, split).migrate()
+            restored = root / "restored.sqlite"
+            result = DeviceDatabaseMigration(source, split).restore(split / "device-database-migration.json", restored)
+            self.assertTrue(result["verified"])
+            db = sqlite3.connect(restored)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM devices").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM commands").fetchone()[0], 1)
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
