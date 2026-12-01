@@ -38,6 +38,10 @@ class TerminalManager:
             resolver=self.audio_routes.request_route if config.get("unifiedAudioRouting") is True else None)
         self.voice = VoiceMailbox(self.root/"voice", playback=router.route_audio)
 
+    def close(self):
+        """无参数；关闭设备清单库与独立指令库连接。"""
+        self.store.close()
+
     def queue_initiative_text(self, body):
         """body含id/text/expiresAt；仅给已有主人QQ目标写短消息，不接受模型指定收件人。"""
         ident, text, expires = body.get("id"), body.get("text"), body.get("expiresAt")
