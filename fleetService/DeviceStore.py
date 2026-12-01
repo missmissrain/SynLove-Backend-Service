@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from pathlib import Path
 from fleetService.CapabilityTable import CapabilityTable
 from fleetService.DeviceProfile import DeviceProfile
 from terminalConnection.privacy.TransientResults import TransientResults
@@ -21,8 +22,13 @@ class DeviceStore:
 
     def __init__(self, path, offline_seconds=60):
         """path为实例数据库；事务锁只用于短SQL，不持有网络连接或执行命令。"""
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.path = Path(path).resolve()
+        self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self.command_path = self.path.with_name(self.path.stem + "-commands.sqlite")
+        self.command_db = sqlite3.connect(str(self.command_path), check_same_thread=False,
+                                          isolation_level=None)
+        self.command_db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self.offline_seconds = offline_seconds
         self.transient = TransientResults()
@@ -34,23 +40,51 @@ class DeviceStore:
           bootId TEXT,leaseUntil REAL DEFAULT 0,capabilities TEXT DEFAULT '[]',settings TEXT DEFAULT '{}');
         CREATE TABLE IF NOT EXISTS pairs(code TEXT PRIMARY KEY,deviceId TEXT,expires REAL);
         CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,delivered INTEGER DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,state TEXT,result TEXT,created REAL);
         CREATE TABLE IF NOT EXISTS nonces(id TEXT PRIMARY KEY,expires REAL);
         """)
         for table, name, definition in (
             ("pairs", "publicKey", "TEXT"),
             ("nonces", "reply", "TEXT"),
-            ("commands", "owner", "TEXT"),
         ):
             if name not in {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}:
                 self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + name + " " + definition)
         self.db.commit()
+        self._prepare_command_store()
         # 心跳高频读取未完成队列，避免随着历史文件分块增长而扫描整张表。
-        self.db.executescript("""
+        self.command_db.executescript("""
         CREATE INDEX IF NOT EXISTS commandDeviceStateCreated ON commands(deviceId,state,created);
-        CREATE INDEX IF NOT EXISTS nonceExpires ON nonces(expires);
-        CREATE INDEX IF NOT EXISTS messageDelivered ON messages(delivered);
         """)
+        self.db.executescript("CREATE INDEX IF NOT EXISTS nonceExpires ON nonces(expires); CREATE INDEX IF NOT EXISTS messageDelivered ON messages(delivered);")
+
+    def _prepare_command_store(self):
+        """无参数；创建独立指令库并幂等迁移旧库 commands 表，校验行数后删除旧副本。"""
+        self.command_db.execute("CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,state TEXT,result TEXT,created REAL,owner TEXT)")
+        legacy = self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='commands'").fetchone()
+        if not legacy:
+            return
+        source = self.db.execute("SELECT * FROM commands ORDER BY rowid").fetchall()
+        target_count = self.command_db.execute("SELECT COUNT(*) FROM commands").fetchone()[0]
+        if target_count == 0 and source:
+            columns = [row[1] for row in self.db.execute("PRAGMA table_info(commands)")]
+            if "owner" not in columns:
+                columns.append("owner")
+            marks = ",".join("?" for _ in columns)
+            for row in source:
+                values = [row[key] for key in row.keys()]
+                if "owner" not in row.keys():
+                    values.append(None)
+                self.command_db.execute("INSERT INTO commands(" + ",".join(columns) + ") VALUES(" + marks + ")", values)
+            target_count = self.command_db.execute("SELECT COUNT(*) FROM commands").fetchone()[0]
+        if target_count != len(source):
+            raise RuntimeError("commands 拆分校验失败，行数不一致")
+        self.db.execute("DROP TABLE commands")
+        self.db.commit()
+
+    def close(self):
+        """无参数；关闭清单库和独立指令库连接，释放文件锁。"""
+        for db in (getattr(self, "command_db", None), getattr(self, "db", None)):
+            if db is not None:
+                db.close()
 
     def list_devices(self):
         """无参数；返回公开设备字段，隐藏公钥、接入码和凭据；在线需当前心跳有效。"""
@@ -170,7 +204,7 @@ class DeviceStore:
                 # 已交给旧进程的命令不再派给新进程，避免断网或重启后执行两次。
                 unknown=json.dumps({"ok":False,"unknown":True,
                     "error":"原终端实例已离线，执行结果未知；未重新派发"},ensure_ascii=False)
-                self.db.execute("UPDATE commands SET state='done',result=? "
+                self.command_db.execute("UPDATE commands SET state='done',result=? "
                     "WHERE deviceId=? AND state='queued' AND owner IS NOT NULL AND owner<>?",
                     (unknown,ident,boot))
             self.db.execute("DELETE FROM nonces WHERE expires<?", (now,))
@@ -201,24 +235,24 @@ class DeviceStore:
                 result = json.dumps(item.get("result"), ensure_ascii=False)
                 if len(result)>40000:
                     raise ValueError("终端结果过大")
-                prior=self.db.execute("SELECT state,body FROM commands WHERE id=? AND deviceId=?",
+                prior=self.command_db.execute("SELECT state,body FROM commands WHERE id=? AND deviceId=?",
                     (item.get("id"),ident)).fetchone()
                 if prior:
                     if prior["state"]=="queued" and (
                             json.loads(prior["body"]).get("type")=="screen_observe" or
                             CommandPrivacy.is_private(json.loads(prior["body"]))):
                         result=json.dumps(self.transient.store_result(item["id"],item.get("result")))
-                    self.db.execute("UPDATE commands SET state='done',result=? WHERE id=? AND deviceId=? AND state='queued'",
+                    self.command_db.execute("UPDATE commands SET state='done',result=? WHERE id=? AND deviceId=? AND state='queued'",
                         (result,item.get("id"),ident))
                     accepted_results.append(item["id"])
-            pending = [json.loads(row["body"]) for row in self.db.execute(
+            pending = [json.loads(row["body"]) for row in self.command_db.execute(
                 "SELECT body FROM commands WHERE deviceId=? AND state='queued' "
                 "AND (owner IS NULL OR owner=?) ORDER BY created LIMIT 10", (ident,boot))]
             commands = []
             for item in pending:
                 command = self.transient.read_result("body:" + item["id"], item)
                 if command.get("private"):
-                    self.db.execute("UPDATE commands SET state='done',result=? WHERE id=?",
+                    self.command_db.execute("UPDATE commands SET state='done',result=? WHERE id=?",
                         (json.dumps({"ok":False,"unknown":True,"error":"文件请求正文已释放，禁止自动重放"}), item["id"]))
                 else:
                     commands.append(command)
@@ -263,7 +297,7 @@ class DeviceStore:
                             if key in params and key not in command:
                                 command[key] = params[key]
             for command in commands:
-                self.db.execute("UPDATE commands SET owner=? WHERE id=? AND owner IS NULL",
+                self.command_db.execute("UPDATE commands SET owner=? WHERE id=? AND owner IS NULL",
                     (boot,command["id"]))
             reply={"ok": True, "accepted": accepted, "acceptedResults":accepted_results,
                 "commands": commands, "settings": json.loads(device["settings"])}
@@ -297,7 +331,7 @@ class DeviceStore:
         if not re.fullmatch("[a-f0-9]{32}", key):
             raise ValueError("指令标识无效")
         with self.lock, self.db:
-            prior = self.db.execute("SELECT deviceId,body FROM commands WHERE id=?", (key,)).fetchone()
+            prior = self.command_db.execute("SELECT deviceId,body FROM commands WHERE id=?", (key,)).fetchone()
             if prior:
                 previous=json.loads(prior["body"])
                 requested={**body,"id":key}
@@ -326,7 +360,7 @@ class DeviceStore:
             if CommandPrivacy.is_private(command):
                 self.transient.store_result("body:" + key, command)
                 text = json.dumps(CommandPrivacy.stored_command(command),ensure_ascii=False)
-            self.db.execute("INSERT OR IGNORE INTO commands(id,deviceId,body,state,result,created) "
+            self.command_db.execute("INSERT OR IGNORE INTO commands(id,deviceId,body,state,result,created) "
                 "VALUES(?,?,?,'queued',NULL,?)",
                 (key,device,text,time.time()))
             return key
@@ -334,7 +368,7 @@ class DeviceStore:
     def command_result(self, key):
         """key为已提交指令ID；查询结果，不重新创建或执行指令。"""
         with self.lock:
-            row = self.db.execute("SELECT state,result FROM commands WHERE id=?", (key,)).fetchone()
+            row = self.command_db.execute("SELECT state,result FROM commands WHERE id=?", (key,)).fetchone()
             if not row:
                 raise ValueError("指令不存在")
             value=json.loads(row["result"]) if row["result"] else None
@@ -356,3 +390,4 @@ class DeviceStore:
                 raise ValueError("设备实例已变化，未释放租约")
             self.db.execute("UPDATE devices SET leaseUntil=0,lastSeen=0 WHERE id=? AND bootId=?",
                 (ident,expected_boot))
+
