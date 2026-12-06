@@ -1,4 +1,4 @@
-﻿"""音频抽取与语音转写步骤。
+"""音频抽取与语音转写步骤。
 
 职责：
 - audioExtractor：用 ffmpeg 把视频转成 16kHz 单声道 wav；
@@ -18,7 +18,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
-from services.ServiceRegistry import ServiceRegistry
+from kernel.registry.ServiceCatalog import ServiceCatalog
 from services.ServiceClient import ServiceClient, MAX_AUDIO
 from services.LocalServiceLifecycle import LocalServiceLifecycle
 FFMPEG = os.environ.get("FFMPEG") or "ffmpeg"
@@ -53,7 +53,7 @@ class speechRecognizer:
     def __init__(self, config):
         """config：whisper 段。"""
         self.vad_filter = bool(config.get("vadFilter", True))
-        self.service = ServiceRegistry().get_service("asr")
+        self.service = ServiceCatalog().get_service("asr")
         self.client = ServiceClient(self.service)
         self.lifecycle = LocalServiceLifecycle("asr", self.service)
         self.language = config.get("language", "zh")

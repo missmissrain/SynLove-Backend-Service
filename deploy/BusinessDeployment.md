@@ -116,3 +116,9 @@ node tests/BusinessRelayTests.mjs
 部署前必须配置serviceConfig.services.channels的地址与独立凭据，并启动对应Channels/Facts。Facts的notificationDatabasePath应显式指向已备份的旧通知库，维持旧通知ID与未确认记录；停掉旧SQL生产者后才能切换，不能将默认新空库误当迁移完成。本轮未改生产库、未清除旧通知。
 
 验证：BusinessServicesTests 6项真实HTTP回归通过（30次并发入队、确认后重试、提醒入队后崩溃重试）；主仓BusinessRelayTests完整14项闭环通过，真实新闻Worker经Channels/Facts/Hub接回，QQ为替身且重启不重发。生产源码净减70行。
+
+## 公共服务目录收束（2026-12-07）
+
+后台监督、宿主、管理器、网页收集、新闻配置/筛选和视频转写/视觉/报告的9个调用文件已切规范kernel.registry.ServiceCatalog，旧154行ServiceRegistry删除。配置仍使用显式SYNLOVE_SERVICE_CONFIG；由StartBusiness的AgentRoot指定规范源码，不复制新类、不猜相邻安装。
+
+BusinessServicesTests 6项与真实BusinessRelayTests完整14项闭环通过，覆盖后台实际新闻Worker、模型配置读取、服务健康及失败变灰。ServiceCatalog的其他登记入口、watchdog和跨语言登记仍需继续收束，不能据此宣称U02全部完成。

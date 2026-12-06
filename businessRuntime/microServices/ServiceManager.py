@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from kernel.transport.ServiceTransport import ServiceTransport
-from services.ServiceRegistry import ServiceRegistry
+from kernel.registry.ServiceCatalog import ServiceCatalog
 from services.ProcessLaunch import console_python, spawn_hidden
 
 
@@ -22,7 +22,7 @@ class ServiceManager:
     def __init__(self, root=None, registry=None):
         """root为代码根目录；registry可指定独立配置文件。"""
         self.root = Path(root or Path(__file__).resolve().parents[1])
-        self.registry = registry or ServiceRegistry()
+        self.registry = registry or ServiceCatalog()
         self.children = {}
 
     def is_ready(self, name):

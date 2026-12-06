@@ -54,9 +54,9 @@ class configLoader:
             raise FileNotFoundError(f"配置文件不存在：{self.path}")
         raw = json.loads(self.path.read_text(encoding="utf-8-sig"))
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        from services.ServiceRegistry import ServiceRegistry
-        service = ServiceRegistry().get_service("llm")
-        rsshub = ServiceRegistry().get_service("rsshub")
+        from kernel.registry.ServiceCatalog import ServiceCatalog
+        service = ServiceCatalog().get_service("llm")
+        rsshub = ServiceCatalog().get_service("rsshub")
         merged = json.loads(json.dumps(DEFAULT))
         for key, value in raw.items():
             if isinstance(value, dict) and isinstance(merged.get(key), dict):

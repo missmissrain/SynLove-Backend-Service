@@ -17,7 +17,7 @@ try:
     from services.LogBus import bind as bind_log
 except ImportError:  # 日志库缺失不阻止业务服务启动
     bind_log = None
-from services.ServiceRegistry import ServiceRegistry
+from kernel.registry.ServiceCatalog import ServiceCatalog
 from microServices.ArtifactStore import ArtifactStore
 from microServices.McpAdapter import McpAdapter
 from microServices.OperationStore import OperationStore
@@ -317,7 +317,7 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int)
     parser.add_argument("--config")
     args = parser.parse_args()
-    registry = ServiceRegistry(args.config)
+    registry = ServiceCatalog(args.config)
     cfg = registry.get_service(args.service)
     service = ServiceHost(args.service, registry)
     import signal

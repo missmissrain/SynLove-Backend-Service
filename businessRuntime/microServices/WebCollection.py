@@ -18,9 +18,9 @@ class WebCollection:
         if not text.strip():
             raise RuntimeError("页面没有可提取正文")
         if summarize:
-            from services.ServiceRegistry import ServiceRegistry
+            from kernel.registry.ServiceCatalog import ServiceCatalog
             from services.ServiceClient import ServiceClient
-            reply = ServiceClient(ServiceRegistry().get_service("llm")).chat({"messages": [
+            reply = ServiceClient(ServiceCatalog().get_service("llm")).chat({"messages": [
                 {"role": "system", "content": (self.root / "prompts" / "WebCollectionSummary.md").read_text(encoding="utf-8")},
                 {"role": "user", "content": "页面地址：" + url + "\n标题：" + title + "\n正文资料：\n" + text}],
                 "max_tokens": 1500})

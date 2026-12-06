@@ -36,9 +36,9 @@ class gemmaFilter:
         self.model = gemma_config["model"]
         self.timeout = int(gemma_config.get("timeoutSeconds", 240))
         self.key_env = gemma_config.get("apiKeyEnv", "")
-        from services.ServiceRegistry import ServiceRegistry
+        from kernel.registry.ServiceCatalog import ServiceCatalog
         from services.ServiceClient import ServiceClient
-        self.client = ServiceClient(ServiceRegistry().get_service("llm"))
+        self.client = ServiceClient(ServiceCatalog().get_service("llm"))
 
     def build_prompt(self, items, interest, max_items, max_chars):
         """拼提示词：关注画像 + 标题清单 + 硬约束 + 一个范例（防止退化成"分点复述标题"）。"""

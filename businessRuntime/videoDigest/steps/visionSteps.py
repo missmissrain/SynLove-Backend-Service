@@ -19,7 +19,7 @@ import time
 import urllib.request
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from services.ServiceRegistry import ServiceRegistry
+from kernel.registry.ServiceCatalog import ServiceCatalog
 from services.ServiceClient import ServiceClient
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -118,7 +118,7 @@ class visionDescriber:
 
     def __init__(self, config):
         """config：gemma 段。"""
-        self.client = ServiceClient(ServiceRegistry().get_service("llm"))
+        self.client = ServiceClient(ServiceCatalog().get_service("llm"))
         self.model = self.client.config["model"]
 
     def _ask(self, prompt, image_path):

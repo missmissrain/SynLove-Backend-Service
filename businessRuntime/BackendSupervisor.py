@@ -12,7 +12,7 @@ import time
 import concurrent.futures
 from pathlib import Path
 from microServices.ServiceLease import ServiceLease
-from services.ServiceRegistry import ServiceRegistry
+from kernel.registry.ServiceCatalog import ServiceCatalog
 
 
 class BackendSupervisor:
@@ -21,7 +21,7 @@ class BackendSupervisor:
     def __init__(self, config, relay_config=None, rsshub_entry=None):
         """config为业务注册表，relay_config为节点配置，rsshub_entry为部署者已有的RSSHub构建。"""
         self.root = Path(__file__).resolve().parent
-        self.registry = ServiceRegistry(config)
+        self.registry = ServiceCatalog(config)
         self.relay = Path(relay_config).resolve() if relay_config else None
         self.rsshub = Path(rsshub_entry).resolve() if rsshub_entry else None
         self.closed = threading.Event()

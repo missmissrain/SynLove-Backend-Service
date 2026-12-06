@@ -1,4 +1,4 @@
-﻿"""把下载/转写/画面描述整理成一份 Markdown 报表（同时输出 JSON 便于程序消费）。
+"""把下载/转写/画面描述整理成一份 Markdown 报表（同时输出 JSON 便于程序消费）。
 
 职责：
 - 用本机 Gemma 生成 200 字以内的一句话摘要（失败则用转写首句兜底）；
@@ -19,7 +19,7 @@ import time
 import urllib.request
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from services.ServiceRegistry import ServiceRegistry
+from kernel.registry.ServiceCatalog import ServiceCatalog
 from services.ServiceClient import ServiceClient
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -30,7 +30,7 @@ class reportBuilder:
 
     def __init__(self, config, out_dir):
         """config：顶层配置；out_dir：报表目录。"""
-        self.client = ServiceClient(ServiceRegistry().get_service("llm"))
+        self.client = ServiceClient(ServiceCatalog().get_service("llm"))
         self.model = self.client.config["model"]
         self.out_dir = Path(out_dir)
 
