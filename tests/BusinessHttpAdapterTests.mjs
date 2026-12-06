@@ -39,11 +39,15 @@ class BusinessHttpAdapterTests {
       assert.equal((await handler(this.context('DELETE', base))).error, 'invalid_business_route')
       assert.equal((await new BusinessHttpAdapter(config, 'video').make_handler()(this.context('GET', base))).error,
                    'invalid_business_route')
+      assert.equal((await new BusinessHttpAdapter(config, 'scheduler').make_handler()(
+        this.context('GET', '/v1/notifications'))).error, 'invalid_business_route')
+      assert.equal((await new BusinessHttpAdapter(config, 'crawlerCenter').make_handler()(
+        this.context('POST', `/v1/notifications/${'a'.repeat(64)}/ack`))).error, 'invalid_business_route')
       assert.equal((await new BusinessHttpAdapter({ baseUrl: 'http://example.invalid' }, 'facts').make_handler()(
         this.context('GET', base))).error, 'invalid_business_upstream')
       assert.equal(received.length, 3)
       assert.ok(received.every(row => row.key === 'Bearer fixture'))
-      console.log(JSON.stringify({ passed: true, acceptedRequests: 3, rejectedRoutes: 9 }))
+      console.log(JSON.stringify({ passed: true, acceptedRequests: 3, rejectedRoutes: 11 }))
     } finally {
       delete process.env.FACTS_RELAY_FIXTURE_KEY
       await new Promise(resolve => server.close(resolve))

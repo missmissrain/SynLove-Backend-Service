@@ -2,7 +2,6 @@
 
 import hmac
 import json
-import re
 import threading
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
@@ -56,15 +55,6 @@ class ServiceHttpHandler(BaseHTTPRequestHandler):
                 if service.name not in ("reminders", "digest"):
                     return self.send_json(404, {"error": "unknown route"})
                 return self.send_json(200, service.schedule_tick())
-            if service.name in ("reminders", "digest") and route.path.startswith("/v1/notifications"):
-                from microServices.NotificationStore import NotificationStore
-                store = NotificationStore(service.root / "runtime" / "notifications.sqlite")
-                if self.command == "GET" and route.path == "/v1/notifications":
-                    return self.send_json(200, {"items": store.pending()})
-                if self.command == "POST" and re.fullmatch(r"/v1/notifications/[a-f0-9]{64}/ack", route.path):
-                    store.acknowledge(route.path.split("/")[-2])
-                    return self.send_json(200, {"ok": True})
-                return self.send_json(404, {"error": "unknown notification route"})
             if self.command == "GET" and route.path == "/v1/core-status" and service.name == "core":
                 import socket
                 status = {}

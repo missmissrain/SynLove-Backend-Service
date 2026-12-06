@@ -34,11 +34,13 @@ class BusinessServicesTests(unittest.TestCase):
             with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
                 ids = list(pool.map(lambda _: store.enqueue("测试新闻", "news-1"), range(200)))
             self.assertEqual(len(set(ids)), 1)
-            self.assertEqual(len(store.pending()), 1)
-            store.acknowledge(ids[0])
+            self.assertEqual(self.pending_count(path), 1)
+            # 本测试只验证遗留写入者：构造Facts已确认的磁盘状态，真实确认接口另由主仓HTTP测试覆盖。
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute('UPDATE notifications SET acked=1 WHERE id=?', (ids[0],))
             reopened = NotificationStore(path)
             self.assertEqual(reopened.enqueue("测试新闻", "news-1"), ids[0])
-            self.assertEqual(reopened.pending(), [])
+            self.assertEqual(self.pending_count(path), 0)
             with self.assertRaises(ValueError):
                 reopened.enqueue("被篡改的消息", "news-1")
 
@@ -68,7 +70,12 @@ class BusinessServicesTests(unittest.TestCase):
                     self.assertEqual(module.fire_due(), 0)
                 self.assertEqual(module.fire_due(), 1)
                 self.assertEqual(module.fire_due(), 0)
-                self.assertEqual(len(NotificationStore(path / "notifications.sqlite").pending()), 1)
+                self.assertEqual(self.pending_count(path / "notifications.sqlite"), 1)
+
+    def pending_count(self, path):
+        """path为测试库；只读统计磁盘待收数量，独立核验遗留写入去重，不复造通知业务接口。"""
+        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            return db.execute('SELECT COUNT(*) FROM notifications WHERE acked IS NULL').fetchone()[0]
 
     def test_schedule_survives_restart(self):
         """每日计划写入后重新打开，确认领取只消费一次，禁用计划不会继续领取。"""

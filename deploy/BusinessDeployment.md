@@ -94,3 +94,9 @@ node tests/BusinessRelayTests.mjs
 配置该角色时，在现有节点 capabilities 增加 `facts`，workers.facts 使用 `mode: synlove-business`、固定回环 Facts 上游地址和专用 apiKeyEnv。Facts 服务来自主项目 `scripts/runFactsService.py`，通知数据库路径由其服务配置 `notificationDatabasePath` 决定。迁移已有待收通知时先备份并核对旧库，再明确配置该既有库路径，不能让客户端传路径或直接换成空库。
 
 本机已通过 TypeScript 完整构建、`node tests/BusinessHttpAdapterTests.mjs`，以及配套主项目的 BusinessRelayTests（真实Hub/Node、Facts接收确认、QQ持久去重，模型和平台发送为替身）。本轮仅推update分支，未部署生产。businessRuntime旧通知生产者与其他业务副本仍待迁，不能把本项视为后端副本已退役。
+
+### 旧通知读取入口退役（2026-12-07）
+
+主项目接收器已切Facts后，删除旧业务HTTP的`/v1/notifications`查询/确认路由，以及NotificationStore无人调用的pending/acknowledge方法。中继旧业务角色也不再放行这些路径，只有facts角色可访问通知状态。遗留生产者enqueue仍待迁，未宣称全部业务副本已删除。
+
+验证：完整TypeScript构建；路由测试接受3项、拒绝11项；遗留后台6项单测通过；配套主仓完整BusinessRelayTests及旧通知路径404断言通过。旧写入者单测用只读SQL核对磁盘计数、构造已确认快照；真实确认与重启语义由主仓Facts HTTP测试覆盖。
