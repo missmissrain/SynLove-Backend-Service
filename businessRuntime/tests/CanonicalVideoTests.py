@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from microServices.McpAdapter import McpAdapter
-from microServices.ServiceHost import ServiceHost
+from pluginService.service.PluginRuntime import PluginRuntime
 from kernel.process.ProcessManager import ProcessManager
 from kernel.registry.ServiceCatalog import ServiceCatalog
 from kernel.transport.ServiceTransport import ServiceTransport
@@ -60,7 +60,7 @@ class CanonicalVideoTests(unittest.TestCase):
                     value = json.loads((CANONICAL / 'pluginService/plugins/video/config/videoDigest.json').read_text('utf-8-sig'))
                     value.update(frames=2, frameWidth=160, cellWidth=160)
                     business.write_text(json.dumps(value), encoding='utf-8')
-                    host = ServiceHost('video', ServiceCatalog(config), root=root)
+                    host = PluginRuntime.create_host('video', ServiceCatalog(config), root=root)
                     thread = threading.Thread(target=host.serve, args=('127.0.0.1', 0), daemon=True)
                     thread.start()
                     try:

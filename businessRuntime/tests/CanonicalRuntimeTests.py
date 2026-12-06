@@ -28,10 +28,11 @@ class CanonicalRuntimeTests(unittest.TestCase):
         for cls in (ArtifactStore, OperationStore, BoundedHttpServer):
             self.assertEqual(Path(inspect.getfile(cls)).resolve(), canonical / 'microServices' / (cls.__name__ + '.py'))
             self.assertFalse((ROOT / 'microServices' / (cls.__name__ + '.py')).exists())
-        for name in ('ServiceManager', 'ServiceMcpBridge', 'ServiceCli'):
+        for name in ('ServiceManager', 'ServiceMcpBridge', 'ServiceCli', 'ServiceHost', 'ServiceHttpHandler'):
             self.assertEqual(Path(importlib.util.find_spec('microServices.' + name).origin).resolve(),
                              canonical / 'microServices' / (name + '.py'))
             self.assertFalse((ROOT / 'microServices' / (name + '.py')).exists())
+        self.assertFalse((ROOT / 'microServices/FeatureReadiness.py').exists())
 
     def test_legacy_database_keeps_hashes_and_uncertain_state(self):
         """无参数；旧表中的完成结果保留、running变unknown、冲突ID拒绝，正文过期后仍不重放。"""

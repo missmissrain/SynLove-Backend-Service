@@ -1,6 +1,7 @@
 """后台业务批量启动器。参数--config指定服务配置，--relay-config可选出站节点，--rsshub-entry可选已构建RSSHub入口。"""
 
 import argparse
+import inspect
 import json
 import os
 import shutil
@@ -38,10 +39,13 @@ class BackendSupervisor:
     def commands(self):
         """无参数；只允许固定四项业务、可选RSSHub和可选出站节点，不加载个人实例。"""
         jobs = {}
+        from pluginService.service.PluginRuntime import PluginRuntime
+        entry = Path(inspect.getfile(PluginRuntime)).resolve()
         for name in ("reminders", "digest", "video", "crawler"):
             cfg = self.registry.get_service(name)
-            jobs[name] = ([sys.executable, str(self.root / "microServices" / "ServiceHost.py"),
-                           name, "--host", cfg["host"], "--port", str(cfg["port"])], self.root)
+            jobs[name] = ([sys.executable, str(entry), name, '--data-root', str(self.root),
+                           '--config', str(self.registry.path.resolve()),
+                           "--host", cfg["host"], "--port", str(cfg["port"])], self.root)
         node = shutil.which("node")
         if self.rsshub:
             if not node or not self.rsshub.is_file():

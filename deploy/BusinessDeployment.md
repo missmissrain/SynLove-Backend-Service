@@ -1,5 +1,14 @@
 # 后台业务部署
 
+## update-20261130 当前入口（2026-12-07）
+
+继续通过 StartBusiness.ps1 的 AgentRoot 显式传入规范源码。BackendSupervisor 现在调用
+该源码中的 pluginService/service/PluginRuntime.py，并显式提供数据根与服务配置；
+后台 microServices 目录的宿主、HTTP 和依赖探针副本已删除，不再直接运行旧 ServiceHost.py。
+规范宿主保留旧工具、浏览器默认值、迁移收据与依赖健康；scheduler=external 时不开内部调度线程。
+日志仍使用公共 LogBus，默认写数据根下 runtime/logs，可通过 SYNLOVE_LOG_DIR 显式覆盖。
+以下历史迁移记录保留用于追溯，不能据此认定生产已部署更新。
+
 ## 运行边界
 
 个人实例负责对话、微信/QQ连接、个人记忆、消息队列、编码连接器及本机观测。

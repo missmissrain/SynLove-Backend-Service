@@ -117,7 +117,7 @@ class BusinessServicesTests(unittest.TestCase):
         from kernel.registry.ServiceCatalog import ServiceCatalog
         from kernel.storage.SqlDatabase import SqlDatabase
         from microServices.McpAdapter import McpAdapter
-        from microServices.ServiceHost import ServiceHost
+        from pluginService.service.PluginRuntime import PluginRuntime
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             old = root / 'newsDigest/config/newsDigest.json'
@@ -129,7 +129,7 @@ class BusinessServicesTests(unittest.TestCase):
                 'management': 'external', 'background': False, 'databasePath': 'custom/reminders.sqlite',
                 'businessConfigPath': 'custom/reminders.json'}
             config.write_text(json.dumps(settings), encoding='utf-8')
-            host = ServiceHost('reminders', ServiceCatalog(config), root=root)
+            host = PluginRuntime.create_host('reminders', ServiceCatalog(config), root=root)
             try:
                 self.assertNotEqual(host.worker_root, root)
                 env = host.worker_environment()
@@ -196,7 +196,7 @@ class BusinessServicesTests(unittest.TestCase):
     def test_canonical_news_worker_keeps_backend_paths(self):
         """规范Worker源码与后台数据根分离，默认及自定义路径都不写入主项目数据目录。"""
         from kernel.registry.ServiceCatalog import ServiceCatalog
-        from microServices.ServiceHost import ServiceHost
+        from pluginService.service.PluginRuntime import PluginRuntime
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for fields, database, business in [
@@ -209,7 +209,7 @@ class BusinessServicesTests(unittest.TestCase):
                     'baseURL': 'http://127.0.0.1:1/v1', 'management': 'external',
                     'background': False, **fields}}}), encoding='utf-8')
                 with patch.dict(os.environ, {'SYNLOVE_DIGEST_DB': '', 'SYNLOVE_DIGEST_CONFIG': ''}):
-                    host = ServiceHost('digest', ServiceCatalog(config), root=root)
+                    host = PluginRuntime.create_host('digest', ServiceCatalog(config), root=root)
                     try:
                         env = host.worker_environment()
                         self.assertEqual(Path(env['SYNLOVE_DIGEST_DB']), root / database)
@@ -219,9 +219,9 @@ class BusinessServicesTests(unittest.TestCase):
                     finally:
                         host.close()
             blocked = root / 'missingDependency'
-            with patch('microServices.ServiceHost.importlib.util.find_spec', return_value=None):
+            with patch('pluginService.service.PluginRuntime.importlib.util.find_spec', return_value=None):
                 with self.assertRaisesRegex(RuntimeError, 'jsonschema'):
-                    ServiceHost('digest', ServiceCatalog(config), root=blocked)
+                    PluginRuntime.create_host('digest', ServiceCatalog(config), root=blocked)
             self.assertFalse(blocked.exists())
 
     def test_exclusive_service_lock(self):
@@ -248,14 +248,14 @@ class BusinessServicesTests(unittest.TestCase):
         """无参数；真实发现来自公共清单，兼容默认browser及显式http，真实Worker拒绝私网。"""
         from kernel.registry.ServiceCatalog import ServiceCatalog
         from microServices.McpAdapter import McpAdapter
-        from microServices.ServiceHost import ServiceHost
+        from pluginService.service.PluginRuntime import PluginRuntime
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             config = root / 'services.json'
             config.write_text(json.dumps({'version': 1, 'services': {'crawler': {
                 'baseURL': 'http://127.0.0.1:1/v1', 'management': 'external',
                 'background': False}}}), encoding='utf-8')
-            host = ServiceHost('crawler', ServiceCatalog(config), root=root)
+            host = PluginRuntime.create_host('crawler', ServiceCatalog(config), root=root)
             try:
                 self.assertNotEqual(host.worker_root, root)
                 tools = {row['name']: row for row in host.tool_catalog()['tools']}
