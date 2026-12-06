@@ -23,7 +23,7 @@ from channels.GatewayService import GatewayService
 from facts.FactsService import FactsService
 from facts.notifications.NotificationApi import NotificationApi
 from facts.NotificationClient import NotificationClient
-from microServices.CrawlerAdapter import CrawlerAdapter
+from kernel.transport.HttpText import HttpText
 from pluginService.plugins.news.NewsSchedule import NewsSchedule
 from kernel.process.ServiceLease import ServiceLease
 from BusinessDataImport import BusinessDataImport
@@ -172,9 +172,54 @@ class BusinessServicesTests(unittest.TestCase):
         """通过假DNS返回私网地址，浏览器和HTTP共用的入口必须拒绝。"""
         with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 80))]):
             with self.assertRaises(ValueError):
-                CrawlerAdapter(ROOT).validate_url("http://public.example/")
+                HttpText().validate_url("http://public.example/")
         with self.assertRaises(ValueError):
-            CrawlerAdapter(ROOT).validate_url("file:///etc/passwd")
+            HttpText().validate_url("file:///etc/passwd")
+
+    def test_crawler_uses_canonical_worker_and_keeps_legacy_default(self):
+        """无参数；真实发现来自公共清单，兼容默认browser及显式http，真实Worker拒绝私网。"""
+        from kernel.registry.ServiceCatalog import ServiceCatalog
+        from microServices.McpAdapter import McpAdapter
+        from microServices.ServiceHost import ServiceHost
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = root / 'services.json'
+            config.write_text(json.dumps({'version': 1, 'services': {'crawler': {
+                'baseURL': 'http://127.0.0.1:1/v1', 'management': 'external',
+                'background': False}}}), encoding='utf-8')
+            host = ServiceHost('crawler', ServiceCatalog(config), root=root)
+            try:
+                self.assertNotEqual(host.worker_root, root)
+                tools = {row['name']: row for row in host.tool_catalog()['tools']}
+                self.assertEqual(set(tools), {'crawler_fetch', 'crawler_text', 'crawler_feed', 'crawler_render'})
+                self.assertEqual(tools['crawler_fetch']['inputSchema']['properties']['mode']['default'], 'browser')
+                for index, args in enumerate(({}, {'mode': 'http'}, {'mode': 'browser', 'summarize': False})):
+                    key = 'crawler-default-' + str(index)
+                    with patch.object(McpAdapter, 'call', return_value={'result': {'content': []}}) as call:
+                        host.submit({'requestId': key, 'message': {'id': index, 'method': 'tools/call',
+                            'params': {'name': 'crawler_fetch', 'arguments': {'url': 'https://example.com', **args}}}})
+                        for _ in range(500):
+                            if host.store.get(key)['state'] == 'done':
+                                break
+                            time.sleep(.01)
+                        self.assertEqual(host.store.get(key)['state'], 'done')
+                        sent = call.call_args.args[0]['params']['arguments']
+                        self.assertEqual(sent['mode'], args.get('mode', 'browser'))
+                        if 'summarize' in args:
+                            self.assertFalse(sent['summarize'])
+                key = 'crawler-private-real-worker'
+                host.submit({'requestId': key, 'message': {'id': 5, 'method': 'tools/call',
+                    'params': {'name': 'crawler_fetch', 'arguments': {'url': 'http://127.0.0.1'}}}})
+                for _ in range(500):
+                    if host.store.get(key)['state'] == 'done':
+                        break
+                    time.sleep(.01)
+                value = host.store.get(key)
+                self.assertEqual(value['state'], 'done')
+                self.assertTrue(value['result']['result']['isError'])
+                self.assertIn('内网', str(value))
+            finally:
+                host.close()
 
     def test_migration_checks_and_no_overwrite(self):
         """已冻结且哈希正确的库可导入，旧数据、未冻结快照、路径穿越都被拒绝。"""

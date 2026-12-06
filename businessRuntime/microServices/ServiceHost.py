@@ -34,13 +34,13 @@ class ServiceHost:
     SERVICES = ("reminders", "digest", "video", "crawler")
 
     def __init__(self, name, registry, root=ROOT):
-        """name为固定服务；registry提供配置；root为后台数据根，digest源码独立取自共享Worker。"""
+        """name为固定服务；registry提供配置；root为后台数据根，新闻/采集源码取自共享Worker。"""
         if name not in self.SERVICES:
             raise ValueError("未知业务服务")
         self.name, self.root, self.cfg = name, Path(root), registry.get_service(name)
-        self.worker_root = Path(inspect.getfile(McpAdapter)).resolve().parents[1] if name == "digest" else self.root
-        if name == "digest" and importlib.util.find_spec("jsonschema") is None:
-            raise RuntimeError("规范新闻Worker缺少jsonschema，请配置共享依赖环境后启动")
+        self.worker_root = Path(inspect.getfile(McpAdapter)).resolve().parents[1] if name in ("digest", "crawler") else self.root
+        if name in ("digest", "crawler") and importlib.util.find_spec("jsonschema") is None:
+            raise RuntimeError("规范插件Worker缺少jsonschema，请配置共享依赖环境后启动")
         if (self.root / "runtime" / "migrationInProgress.json").exists():
             raise RuntimeError("数据导入未完成，拒绝启动")
         from microServices.FeatureReadiness import FeatureReadiness
@@ -135,6 +135,10 @@ class ServiceHost:
                 if "tools" not in result.get("result", {}):
                     raise RuntimeError("服务未能提供工具定义")
                 self.catalog = result["result"]
+                if self.name == "crawler":
+                    for tool in self.catalog["tools"]:
+                        if tool["name"] == "crawler_fetch":
+                            tool["inputSchema"]["properties"]["mode"]["default"] = "browser"
             return self.catalog
 
     def submit(self, payload, internal=False):
@@ -185,6 +189,10 @@ class ServiceHost:
         state = "done"
         try:
             message = json.loads(json.dumps(message))
+            if self.name == "crawler" and message["method"] == "tools/call":
+                params = message.get("params", {})
+                if params.get("name") == "crawler_fetch":
+                    params.setdefault("arguments", {}).setdefault("mode", "browser")
             if self.name == "video" and message["method"] == "tools/call":
                 args = message.setdefault("params", {}).setdefault("arguments", {})
                 frames = args.get("frames")
@@ -203,8 +211,8 @@ class ServiceHost:
                         "youtube.com", "youtu.be", "weibo.com", "zhihu.com"])
                     if not any(host == name or host.endswith("." + name) for name in allowed):
                         raise ValueError("该视频域名不在服务端allowedVideoHosts中；可以先上传视频文件")
-                    from microServices.CrawlerAdapter import CrawlerAdapter
-                    CrawlerAdapter(self.root).validate_url(target)
+                    from kernel.transport.HttpText import HttpText
+                    HttpText().validate_url(target)
             worker_env = {**self.worker_environment(), "SYNLOVE_OPERATION_ID": self.name + ":" + key}
             self.adapter = McpAdapter(self.worker_root, self.name, self.cfg["timeoutSeconds"], worker_env)
             if self.closed.is_set():

@@ -22,8 +22,8 @@ class videoDownloader:
         path = Path(target)
         if path.is_file():
             return str(path.resolve())
-        from microServices.CrawlerAdapter import CrawlerAdapter
-        CrawlerAdapter(self.root).validate_url(target)
+        from kernel.transport.HttpText import HttpText
+        HttpText().validate_url(target)
         import yt_dlp
         self.out.mkdir(parents=True, exist_ok=True)
         cookie = None

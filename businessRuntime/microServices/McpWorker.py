@@ -29,9 +29,6 @@ class McpWorker:
             from microServices.BusinessSnapshot import BusinessSnapshot
             return {"jsonrpc": "2.0", "id": message.get("id"),
                     "result": BusinessSnapshot(self.name, ROOT).read_snapshot()}
-        if self.name == "crawler":
-            from microServices.CrawlerAdapter import CrawlerAdapter
-            return CrawlerAdapter(ROOT).handle(message)
         spec = importlib.util.spec_from_file_location("synlove_worker_" + self.name,
                                                      ROOT / self.MODULES[self.name])
         module = importlib.util.module_from_spec(spec)
