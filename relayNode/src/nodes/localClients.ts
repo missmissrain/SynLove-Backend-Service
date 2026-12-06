@@ -333,7 +333,7 @@ export function build_runner_from_config(cfg: node_config, log: logger): { runne
  */
 function build_handler(name: string, worker: worker_config, log: logger): capability_handler | null {
   const mode = (worker.mode || '').toLowerCase();
-  if (mode === 'synlove-business' && ['crawlerCenter', 'webCollection', 'scheduler', 'video'].includes(name)) {
+  if (mode === 'synlove-business' && ['crawlerCenter', 'webCollection', 'scheduler', 'video', 'facts'].includes(name)) {
     return new BusinessHttpAdapter(worker, name).make_handler();
   }
   if (mode === 'gemma' || mode === 'openai-chat' || mode === 'chat') return make_chat_handler(worker, log);

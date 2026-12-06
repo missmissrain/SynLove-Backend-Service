@@ -15,8 +15,13 @@ export class BusinessHttpAdapter {
       const input = ctx.input || {};
       const method = String(input.method || 'GET');
       const path = String(input.path || '');
-      const read = method === 'GET' && /^\/(?:health|v1\/(?:tools|snapshot|notifications|operations\/[a-zA-Z0-9_-]{1,100}|files\/[a-f0-9]{32}(?:\.[a-zA-Z0-9]{1,10})?))$/.test(path);
-      const write = method === 'POST' && /^\/v1\/(?:rpc|files\?suffix=\.[a-zA-Z0-9]{1,10}|notifications\/[a-f0-9]{64}\/ack)$/.test(path);
+      // facts角色只承载已归属Facts的通知状态，不能借此调用旧业务执行或系统管理路径。
+      const read = method === 'GET' && (this.name === 'facts'
+        ? /^\/(?:health|v1\/facts\/notifications)$/.test(path)
+        : /^\/(?:health|v1\/(?:tools|snapshot|notifications|operations\/[a-zA-Z0-9_-]{1,100}|files\/[a-f0-9]{32}(?:\.[a-zA-Z0-9]{1,10})?))$/.test(path));
+      const write = method === 'POST' && (this.name === 'facts'
+        ? /^\/v1\/facts\/notifications(?:\/[a-f0-9]{64}\/ack)?$/.test(path)
+        : /^\/v1\/(?:rpc|files\?suffix=\.[a-zA-Z0-9]{1,10}|notifications\/[a-f0-9]{64}\/ack)$/.test(path));
       if (!read && !write) return { error: 'invalid_business_route' };
       const base = new URL(this.cfg.baseUrl || '');
       if (base.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname) ||

@@ -86,3 +86,11 @@ powershell -File deploy/StartBusiness.ps1 -Python <现有Python> -RssHubEntry <�
 # 在Personal-Agent仓库执行，配套relayNode先构建；Hub测试复用既有消息中转项目。
 node tests/BusinessRelayTests.mjs
 ```
+
+## 重构验证：Facts通知角色（2026-12-07）
+
+`facts` 是既定事实服务的中继角色，不是新增业务微服务。新版业务节点允许该角色访问 `/health` 与 `/v1/facts/notifications` 的查询、入队、确认；拒绝旧业务执行、文件、关机与任意上游代理。
+
+配置该角色时，在现有节点 capabilities 增加 `facts`，workers.facts 使用 `mode: synlove-business`、固定回环 Facts 上游地址和专用 apiKeyEnv。Facts 服务来自主项目 `scripts/runFactsService.py`，通知数据库路径由其服务配置 `notificationDatabasePath` 决定。迁移已有待收通知时先备份并核对旧库，再明确配置该既有库路径，不能让客户端传路径或直接换成空库。
+
+本机已通过 TypeScript 完整构建、`node tests/BusinessHttpAdapterTests.mjs`，以及配套主项目的 BusinessRelayTests（真实Hub/Node、Facts接收确认、QQ持久去重，模型和平台发送为替身）。本轮仅推update分支，未部署生产。businessRuntime旧通知生产者与其他业务副本仍待迁，不能把本项视为后端副本已退役。
