@@ -7,7 +7,7 @@ import shutil
 import sqlite3
 from pathlib import Path
 from contextlib import ExitStack, closing
-from microServices.ServiceLease import ServiceLease
+from kernel.process.ServiceLease import ServiceLease
 
 
 class BusinessDataImport:

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from kernel.transport.ServiceTransport import ServiceTransport
 from kernel.registry.ServiceCatalog import ServiceCatalog
-from services.ProcessLaunch import console_python, spawn_hidden
+from kernel.process.ProcessLaunch import console_python, spawn_hidden
 
 
 class ServiceManager:
@@ -43,7 +43,7 @@ class ServiceManager:
             return
         if cfg["management"] == "external":
             raise RuntimeError(name + "远程服务不可用；没有回退本机执行")
-        from microServices.ServiceLease import ServiceLease
+        from kernel.process.ServiceLease import ServiceLease
         state = (self.root / cfg["dataDir"] if cfg.get("dataDir")
                  else self.root / "runtime" / "microServices" / name).resolve()
         state.mkdir(parents=True, exist_ok=True)

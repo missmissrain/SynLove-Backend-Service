@@ -44,7 +44,7 @@
 python businessRuntime/BusinessDataImport.py --input <收到的迁移目录>
 ```
 
-只接受冻结快照，校验文件白名单、SHA-256及SQLite完整性，不覆盖已有数据库。导入进行中会留下标记，异常中断后禁止启动调度，必须先核对恢复；不能删除标记后盲目继续。标准迁移路径使用示例配置默认的数据目录，自定义数据库路径应先单独核对。
+手动运行Python维护入口前，必须先将PYTHONPATH显式设为同版本personal-agent源码根，使用共同内核的锁与传输实现。只接受冻结快照，校验文件白名单、SHA-256及SQLite完整性，不覆盖已有数据库。导入进行中会留下标记，异常中断后禁止启动调度，必须先核对恢复；不能删除标记后盲目继续。标准迁移路径使用示例配置默认的数据目录，自定义数据库路径应先单独核对。
 
 启动：
 
@@ -128,3 +128,9 @@ BusinessServicesTests 6项与真实BusinessRelayTests完整14项闭环通过，�
 删除后台104行ServiceClient副本。新闻、网页收集、视频转写/视觉/报告原有导入通过显式AgentRoot加载规范services.ServiceClient，实际HTTP统一经BinaryHttpClient；没有复制新实现或保留转发壳。后台工作目录实测模块路径指向规范personal-agent源码。
 
 真实BusinessRelayTests 14项闭环通过；公共ServiceBoundaryTest 22项、HttpProbeTests 5项、VoiceProbeTests 3项通过，覆盖字节上传、模型协议、流式首包与安全边界。凭据、CA解析和模型生命周期其他副本尚未迁移，未改变实际模型服务配置。
+
+## Worker进程与锁副本退役（2026-12-07）
+
+后台宿主的McpAdapter现从规范源码加载，Worker脚本和业务数据路径保持原值，生命周期通过公共ProcessManager管理。独占锁调用改为kernel.process.ServiceLease，管理器启动工具改为共同ProcessLaunch，删除后台对应三个文件的219行副本。
+
+BusinessServicesTests 6项、真实Hub/Node闭环14项、共享McpAdapterLifecycleTests 2项和KernelTests 19项通过。超时与并发取消都验证真实父子进程已回收。后台Supervisor和ServiceManager自身的进程编排仍需后续继续收口，本批只完成Worker与锁调用迁移。

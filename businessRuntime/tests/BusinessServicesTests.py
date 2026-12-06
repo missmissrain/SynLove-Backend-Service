@@ -25,7 +25,7 @@ from facts.notifications.NotificationApi import NotificationApi
 from facts.NotificationClient import NotificationClient
 from microServices.CrawlerAdapter import CrawlerAdapter
 from microServices.ScheduleStore import ScheduleStore
-from microServices.ServiceLease import ServiceLease
+from kernel.process.ServiceLease import ServiceLease
 from BusinessDataImport import BusinessDataImport
 from BackendSupervisor import BackendSupervisor
 

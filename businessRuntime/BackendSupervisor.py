@@ -11,7 +11,7 @@ import threading
 import time
 import concurrent.futures
 from pathlib import Path
-from microServices.ServiceLease import ServiceLease
+from kernel.process.ServiceLease import ServiceLease
 from kernel.registry.ServiceCatalog import ServiceCatalog
 
 

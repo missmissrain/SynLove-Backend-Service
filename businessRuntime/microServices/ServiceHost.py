@@ -21,7 +21,7 @@ from kernel.registry.ServiceCatalog import ServiceCatalog
 from microServices.ArtifactStore import ArtifactStore
 from microServices.McpAdapter import McpAdapter
 from microServices.OperationStore import OperationStore
-from microServices.ServiceLease import ServiceLease
+from kernel.process.ServiceLease import ServiceLease
 from kernel.transport.ServiceTransport import ServiceTransport
 from microServices.BoundedHttpServer import BoundedHttpServer
 
