@@ -5,6 +5,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
+from kernel.transport.HttpRejection import HttpRejection
 
 
 class ServiceHttpHandler(BaseHTTPRequestHandler):
@@ -39,14 +40,14 @@ class ServiceHttpHandler(BaseHTTPRequestHandler):
             origin = self.headers.get("Origin")
             host_header = self.headers.get("Host", "")
             if origin and origin not in ("http://" + host_header, "https://" + host_header):
-                return self.send_json(403, {"error": "cross-origin requests denied"})
+                return HttpRejection.send(self, self.send_json, 403, {"error": "cross-origin requests denied"})
             if service.key and not hmac.compare_digest(
                     self.headers.get("Authorization", ""), "Bearer " + service.key):
-                return self.send_json(401, {"error": "unauthorized"})
+                return HttpRejection.send(self, self.send_json, 401, {"error": "unauthorized"})
             if not service.key:
                 hostname = urlsplit("http://" + self.headers.get("Host", "")).hostname
                 if hostname not in ("127.0.0.1", "localhost", "::1"):
-                    return self.send_json(403, {"error": "invalid host"})
+                    return HttpRejection.send(self, self.send_json, 403, {"error": "invalid host"})
             if self.headers.get("Transfer-Encoding"):
                 return self.send_json(400, {"error": "chunked requests unsupported"})
             route = urlsplit(self.path)
