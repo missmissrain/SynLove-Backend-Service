@@ -148,3 +148,7 @@ digest宿主的工具发现、任务执行和快照均使用规范personal-agent
 浏览器启动类也已移至规范crawler插件，WebCollection与FeatureReadiness共用同一BrowserRuntime，删除后台原实现。4项兼容单测、5项抓取边界、后台7项、真实Hub/Node 14项及实际Edge内存页面冒烟通过；浏览器资料和生产服务未被操作。浏览器采集逻辑与跨插件MCP仍需继续迁移。
 
 网页渲染WebCollection及提示词已移至规范crawler插件，后台原实现删除，CrawlerAdapter实际调用改用所属类。资源读取只走公共HttpText，浏览器上下文统一拦截覆盖弹窗。13项相关单测、后台错误4项/业务7项、真实Hub/Node 14项及实际Edge测试HTML渲染通过；新闻公开MCP调用仍待切换。
+
+新闻浏览器来源现经插件服务crawler_render MCP；按ServiceCatalog配置plugins地址并启动既有runPluginService入口。浏览器健康由实际所属插件服务/health/crawler报告，后台不再用本机依赖推断远端状态；RSS来源不要求浏览器。移除旧node/extractorScript/profileDir及插件应用层host/port配置，监听地址统一放服务目录；非法旧配置明确失败，不回退旧脚本。
+
+新增FeatureReadinessTests 4项及后台7项通过；规范新闻Worker→真实MCP HTTP→真实Edge→Channels/Facts持久入队已在本机使用测试页面/假模型通过。浏览器路径没有源码目录中间文件或个人profile。服务器复验随后记录，未改生产环境。

@@ -2,12 +2,15 @@
 
 import importlib.util
 import json
+import os
 import shutil
 import time
 import threading
 from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
 from kernel.transport.ServiceTransport import ServiceTransport
+from kernel.transport.McpHttpClient import McpHttpClient
+from services.ServiceCredential import ServiceCredential
 from pluginService.plugins.crawler.BrowserRuntime import BrowserRuntime
 
 
@@ -37,19 +40,25 @@ class FeatureReadiness:
 
     def check_browser(self):
         """无参数；实际建立无页面网络的浏览器会话，并执行小型协议请求。"""
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as driver:
-            browser = BrowserRuntime.launch_browser(driver)
-            try:
-                if browser.new_page().evaluate("1+1") != 2:
-                    raise RuntimeError("浏览器协议失败")
-            finally:
-                browser.close()
+        BrowserRuntime.probe()
 
     def check_ready(self):
         """无参数；返回就绪布尔值；错误不包含配置地址、密钥或私人路径。"""
         with self.lock:
             return self.check_dependencies()
+
+    def check_browser_mcp(self, settings=None):
+        """settings为浏览器业务配置；确认配置、公共工具及浏览器可用，不抓取网页。"""
+        cfg = self.registry.get_service("plugins")
+        if cfg.get("management") == "disabled":
+            raise RuntimeError("插件服务已禁用")
+        client = McpHttpClient(cfg["baseURL"].rstrip("/") + "/mcp",
+            token=ServiceCredential.resolve_key(cfg), timeout=min(cfg["timeoutSeconds"], 5))
+        from pluginService.plugins.news.sources.BrowserSource import BrowserSource
+        BrowserSource(self.root, settings, client=client)
+        if not any(row.get("name") == "crawler_render" for row in client.tools()):
+            raise RuntimeError("插件服务未提供crawler_render")
+        self.check_endpoint("plugins", "/health/crawler", "plugins")
 
     def check_dependencies(self):
         """无参数；在探活互斥锁内刷新依赖状态，繁忙不是不可用。"""
@@ -61,9 +70,15 @@ class FeatureReadiness:
             if self.name == "digest":
                 cfg = self.registry.get_service("rsshub")
                 ServiceTransport({**cfg, "timeoutSeconds": 3}).request("GET", "/healthz", limit=65536)
-                config = self.root / "newsDigest" / "config" / "newsDigest.json"
+                own = self.registry.get_service("digest")
+                config = self.root / (own.get("businessConfigPath") or os.environ.get("SYNLOVE_DIGEST_CONFIG")
+                                       or "newsDigest/config/newsDigest.json")
                 if not config.is_file():
                     raise RuntimeError("爬虫中心未配置")
+                business = json.loads(config.read_text(encoding="utf-8-sig"))
+                sources = business.get("sources", [])
+                if any(row.get("type") != "rsshub" for row in sources):
+                    self.check_browser_mcp(business.get("browser"))
             if self.name == "crawler":
                 self.check_browser()
             if self.name == "video":
