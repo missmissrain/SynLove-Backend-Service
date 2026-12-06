@@ -134,3 +134,9 @@ BusinessServicesTests 6项与真实BusinessRelayTests完整14项闭环通过，�
 后台宿主的McpAdapter现从规范源码加载，Worker脚本和业务数据路径保持原值，生命周期通过公共ProcessManager管理。独占锁调用改为kernel.process.ServiceLease，管理器启动工具改为共同ProcessLaunch，删除后台对应三个文件的219行副本。
 
 BusinessServicesTests 6项、真实Hub/Node闭环14项、共享McpAdapterLifecycleTests 2项和KernelTests 19项通过。超时与并发取消都验证真实父子进程已回收。后台Supervisor和ServiceManager自身的进程编排仍需后续继续收口，本批只完成Worker与锁调用迁移。
+
+## 新闻业务源码唯一化（2026-12-07）
+
+digest宿主的工具发现、任务执行和快照均使用规范personal-agent Worker和news插件。数据库、业务配置和日志显式绑定原后台数据根，默认与自定义路径均有隔离验证。删除后台8个新闻Python文件及旧快照SQL，不保留业务转发壳；配置模板和实际数据库保留。
+
+本机后台7项与真实Hub/Node完整14项闭环通过，含RSS/模型替身→规范新闻子进程→Channels/Facts持久通知→Hub接收→QQ收据去重。生产代码净减735行；服务器复验随后记录。旧提醒的新闻配置开关耦合尚未迁移，不能直接套用新闻切换逻辑。

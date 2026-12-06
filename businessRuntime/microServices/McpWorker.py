@@ -16,7 +16,6 @@ class McpWorker:
 
     MODULES = {
         "reminders": "reminders/mcp/reminderMcp.py",
-        "digest": "newsDigest/mcp/digestMcp.py",
         "video": "videoDigest/mcp/videoMcp.py",
     }
 
@@ -26,7 +25,7 @@ class McpWorker:
 
     def handle(self, message):
         """message为MCP JSON-RPC请求；调用已有工具分发，保持原有工具名和参数。"""
-        if message.get("method") == "service/snapshot" and self.name in ("reminders", "digest"):
+        if message.get("method") == "service/snapshot" and self.name == "reminders":
             from microServices.BusinessSnapshot import BusinessSnapshot
             return {"jsonrpc": "2.0", "id": message.get("id"),
                     "result": BusinessSnapshot(self.name, ROOT).read_snapshot()}
@@ -41,8 +40,7 @@ class McpWorker:
         if message.get("method") == "service/tick" and self.name == "reminders":
             count = module.svc.fire_due()
             return {"jsonrpc": "2.0", "id": message.get("id"), "result": {"fired": count}}
-        handler = module.handle_request if self.name == "digest" else module.handle
-        return handler(message)
+        return module.handle(message)
 
 
 if __name__ == "__main__":

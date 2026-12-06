@@ -125,6 +125,32 @@ class BusinessServicesTests(unittest.TestCase):
             store.configure({"action": "disable"}, None)
             self.assertIsNone(store.claim_due())
 
+    def test_canonical_news_worker_keeps_backend_paths(self):
+        """规范Worker源码与后台数据根分离，默认及自定义路径都不写入主项目数据目录。"""
+        from kernel.registry.ServiceCatalog import ServiceCatalog
+        from microServices.ServiceHost import ServiceHost
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for fields, database, business in [
+                ({}, 'runtime/newsDigest.db', 'newsDigest/config/newsDigest.json'),
+                ({'databasePath': 'custom/news.sqlite', 'businessConfigPath': 'custom/news.json'},
+                 'custom/news.sqlite', 'custom/news.json'),
+            ]:
+                config = root / 'binding.json'
+                config.write_text(json.dumps({'version': 1, 'services': {'digest': {
+                    'baseURL': 'http://127.0.0.1:1/v1', 'management': 'external',
+                    'background': False, **fields}}}), encoding='utf-8')
+                with patch.dict(os.environ, {'SYNLOVE_DIGEST_DB': '', 'SYNLOVE_DIGEST_CONFIG': ''}):
+                    host = ServiceHost('digest', ServiceCatalog(config), root=root)
+                    try:
+                        env = host.worker_environment()
+                        self.assertEqual(Path(env['SYNLOVE_DIGEST_DB']), root / database)
+                        self.assertEqual(Path(env['SYNLOVE_DIGEST_CONFIG']), root / business)
+                        self.assertNotEqual(host.worker_root, root)
+                        self.assertTrue((host.worker_root / 'pluginService/plugins/news/Plugin.py').is_file())
+                    finally:
+                        host.close()
+
     def test_exclusive_service_lock(self):
         """同一状态目录第二个调度实例必须被拒绝，释放后才能重新获得锁。"""
         with tempfile.TemporaryDirectory() as folder:

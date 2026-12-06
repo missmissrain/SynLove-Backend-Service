@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import json
+import inspect
 import os
 import re
 import sys
@@ -32,10 +33,11 @@ class ServiceHost:
     SERVICES = ("reminders", "digest", "video", "crawler")
 
     def __init__(self, name, registry, root=ROOT):
-        """name为固定服务名；registry提供超时与密钥引用；root允许隔离测试目录。"""
+        """name为固定服务；registry提供配置；root为后台数据根，digest源码独立取自共享Worker。"""
         if name not in self.SERVICES:
             raise ValueError("未知业务服务")
         self.name, self.root, self.cfg = name, Path(root), registry.get_service(name)
+        self.worker_root = Path(inspect.getfile(McpAdapter)).resolve().parents[1] if name == "digest" else self.root
         if (self.root / "runtime" / "migrationInProgress.json").exists():
             raise RuntimeError("数据导入未完成，拒绝启动")
         from microServices.FeatureReadiness import FeatureReadiness
@@ -80,6 +82,11 @@ class ServiceHost:
         env = {"SYNLOVE_SERVICE_DATA_DIR": str(self.state), "SYNLOVE_SERVICE_CONFIG": self.config_path}
         if self.cfg.get("databasePath") and self.name in ("reminders", "digest"):
             env["SYNLOVE_" + self.name.upper() + "_DB"] = str((self.root / self.cfg["databasePath"]).resolve())
+        if self.name == "digest":
+            env["SYNLOVE_DIGEST_DB"] = str((self.root / (self.cfg.get("databasePath") or
+                os.environ.get("SYNLOVE_DIGEST_DB") or "runtime/newsDigest.db")).resolve())
+            env["SYNLOVE_DIGEST_CONFIG"] = str((self.root / (self.cfg.get("businessConfigPath") or
+                os.environ.get("SYNLOVE_DIGEST_CONFIG") or "newsDigest/config/newsDigest.json")).resolve())
         if self.cfg.get("databasePath") and self.name == "state":
             env["SYNLOVE_STATE_DB"] = str((self.root / self.cfg["databasePath"]).resolve())
         if self.cfg.get("databasePath") and self.name == "qqstate":
@@ -106,7 +113,7 @@ class ServiceHost:
             raise ValueError("该服务没有业务快照")
         with self.snapshot_lock:
             if self.snapshot_data is None or time.monotonic() - self.snapshot_at > 2:
-                result = McpAdapter(self.root, self.name, 10, self.worker_environment()).call(
+                result = McpAdapter(self.worker_root, self.name, 10, self.worker_environment()).call(
                     {"id": 0, "method": "service/snapshot"})
                 self.snapshot_data = {"service": self.name, "protocol": 1, **result["result"]}
                 self.snapshot_at = time.monotonic()
@@ -118,7 +125,7 @@ class ServiceHost:
             raise ValueError("核心控制服务不提供MCP工具")
         with self.catalog_lock:
             if self.catalog is None:
-                adapter = McpAdapter(self.root, self.name, 15, {
+                adapter = McpAdapter(self.worker_root, self.name, 15, {
                     "SYNLOVE_SERVICE_DATA_DIR": str(self.state),
                     "SYNLOVE_SERVICE_CONFIG": self.config_path})
                 result = adapter.call({"jsonrpc": "2.0", "id": 0, "method": "tools/list"})
@@ -196,7 +203,7 @@ class ServiceHost:
                     from microServices.CrawlerAdapter import CrawlerAdapter
                     CrawlerAdapter(self.root).validate_url(target)
             worker_env = {**self.worker_environment(), "SYNLOVE_OPERATION_ID": self.name + ":" + key}
-            self.adapter = McpAdapter(self.root, self.name, self.cfg["timeoutSeconds"], worker_env)
+            self.adapter = McpAdapter(self.worker_root, self.name, self.cfg["timeoutSeconds"], worker_env)
             if self.closed.is_set():
                 raise RuntimeError("服务正在关闭，任务未执行")
             result = self.adapter.call(message)

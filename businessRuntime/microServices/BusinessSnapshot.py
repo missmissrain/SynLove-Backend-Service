@@ -9,7 +9,7 @@ class BusinessSnapshot:
     """数据库读取留在所属业务服务内，GUI不再打开这些数据库文件。"""
 
     def __init__(self, name, root):
-        """name为reminders或digest，root为服务代码根目录；路径可由服务环境覆盖。"""
+        """name仅支持尚未迁移的reminders，root为后台根；新闻快照已由规范插件提供。"""
         self.name, self.root = name, Path(root)
 
     def read_rows(self, path, sql):
@@ -31,11 +31,4 @@ class BusinessSnapshot:
             events = self.read_rows(path, "SELECT id,fired_at FROM reminders "
                                     "WHERE fired_at IS NOT NULL ORDER BY fired_at DESC LIMIT 4")
             return {"total": count[0]["n"] if count else 0, "rows": rows, "events": events}
-        if self.name == "digest":
-            path = Path(os.environ.get("SYNLOVE_DIGEST_DB") or self.root / "runtime" / "newsDigest.db")
-            events = self.read_rows(path, "SELECT id,created_at,channel,ok FROM pushes ORDER BY id DESC LIMIT 8")
-            state = Path(os.environ.get("SYNLOVE_SERVICE_DATA_DIR") or
-                         self.root / "runtime" / "microServices" / "digest")
-            plans = self.read_rows(state / "schedule.sqlite", "SELECT hhmm,enabled,day FROM schedule WHERE id=1")
-            return {"events": events, "schedule": plans[0] if plans else None}
         raise ValueError("该服务不提供业务展示快照")
