@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from microServices.ServiceTransport import ServiceTransport
+from kernel.transport.ServiceTransport import ServiceTransport
 from services.ServiceRegistry import ServiceRegistry
 from services.ProcessLaunch import console_python, spawn_hidden
 

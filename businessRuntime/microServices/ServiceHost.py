@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT.parents[1] / "personal-agent"))
 try:
     from services.LogBus import bind as bind_log
 except ImportError:  # 日志库缺失不阻止业务服务启动
@@ -23,7 +22,7 @@ from microServices.ArtifactStore import ArtifactStore
 from microServices.McpAdapter import McpAdapter
 from microServices.OperationStore import OperationStore
 from microServices.ServiceLease import ServiceLease
-from microServices.ServiceTransport import ServiceTransport
+from kernel.transport.ServiceTransport import ServiceTransport
 from microServices.BoundedHttpServer import BoundedHttpServer
 
 

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from microServices.ServiceManager import ServiceManager
-from microServices.ServiceTransport import ServiceTransport
+from kernel.transport.ServiceTransport import ServiceTransport
 
 
 class ServiceMcpBridge:

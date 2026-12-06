@@ -7,7 +7,7 @@ import time
 import threading
 from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
-from microServices.ServiceTransport import ServiceTransport
+from kernel.transport.ServiceTransport import ServiceTransport
 from microServices.BrowserRuntime import BrowserRuntime
 
 

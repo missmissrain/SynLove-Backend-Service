@@ -49,7 +49,7 @@ python businessRuntime/BusinessDataImport.py --input <收到的迁移目录>
 启动：
 
 ```powershell
-powershell -File deploy/StartBusiness.ps1 -Python <现有Python> -RssHubEntry <已构建RSSHub入口>
+powershell -File deploy/StartBusiness.ps1 -Python <现有Python> -AgentRoot <同版本personal-agent源码根> -RssHubEntry <已构建RSSHub入口>
 ```
 
 已由其他服务管理RSSHub时省略其参数；不用VPS、只走直连接口时加 `-DirectOnly`。默认只监听回环地址，由出站节点访问；不要直接暴露到公网。
@@ -106,3 +106,5 @@ node tests/BusinessRelayTests.mjs
 后台生产源码33a6cee、主仓退役验收b3223c4、Hub基线231052b在服务器独立验证目录通过：后台6项单测，中继3项合法/11项拒绝，以及完整BusinessRelayTests（含旧通知入口404、Facts确认、QQ队列重启去重、真实Hub/Node协议与附件双工）。主仓对应Python组合213项在本机与服务器全部通过。模型与消息平台发送均为替身，生产main和实际VPS配置未改。
 
 后台测试运行包SHA256：FD9B05DD6B87808A2EA0DAB34BCA2CC44F7450F3B3365F3A94AC859DC5252C8C。主仓清单与脱敏证据已同步；旧SQL入队生产者与后台部署源仍待迁。
+
+共享HTTP内核只从显式 `-AgentRoot` 的源码加载，并通过 `PYTHONPATH` 继承到宿主和Worker。路径缺失直接报错；不再猜测相邻personal-agent安装。直接运行Python入口时也必须显式配置该PYTHONPATH。

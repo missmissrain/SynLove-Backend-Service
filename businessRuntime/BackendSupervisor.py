@@ -87,7 +87,7 @@ class BackendSupervisor:
             return 0
         finally:
             # 先让自己启动的宿主关闭Worker和锁，避免TerminateProcess遗留孙进程。
-            from microServices.ServiceTransport import ServiceTransport
+            from kernel.transport.ServiceTransport import ServiceTransport
 
             def stop_service(name):
                 """name为本批次业务；请求固定关闭端点，不寻找或终止其他端口进程。"""
