@@ -100,3 +100,9 @@ node tests/BusinessRelayTests.mjs
 主项目接收器已切Facts后，删除旧业务HTTP的`/v1/notifications`查询/确认路由，以及NotificationStore无人调用的pending/acknowledge方法。中继旧业务角色也不再放行这些路径，只有facts角色可访问通知状态。遗留生产者enqueue仍待迁，未宣称全部业务副本已删除。
 
 验证：完整TypeScript构建；路由测试接受3项、拒绝11项；遗留后台6项单测通过；配套主仓完整BusinessRelayTests及旧通知路径404断言通过。旧写入者单测用只读SQL核对磁盘计数、构造已确认快照；真实确认与重启语义由主仓Facts HTTP测试覆盖。
+
+### 服务器隔离验证（2026-12-07）
+
+后台生产源码33a6cee、主仓退役验收b3223c4、Hub基线231052b在服务器独立验证目录通过：后台6项单测，中继3项合法/11项拒绝，以及完整BusinessRelayTests（含旧通知入口404、Facts确认、QQ队列重启去重、真实Hub/Node协议与附件双工）。主仓对应Python组合213项在本机与服务器全部通过。模型与消息平台发送均为替身，生产main和实际VPS配置未改。
+
+后台测试运行包SHA256：FD9B05DD6B87808A2EA0DAB34BCA2CC44F7450F3B3365F3A94AC859DC5252C8C。主仓清单与脱敏证据已同步；旧SQL入队生产者与后台部署源仍待迁。
