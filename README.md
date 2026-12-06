@@ -71,7 +71,7 @@
 | `synlove-asr/` | ASR 服务 |
 | `synlove-gemma/` | 本地 LLM 代理 |
 | `fleetService/` | 设备管理、指令、语音信箱、播放路由 |
-| `businessRuntime/` | 迁移期宿主；新闻、抓取、视频调用共享插件源码，提醒副本待收束 |
+| `businessRuntime/` | 迁移期HTTP宿主；新闻、抓取、视频、提醒均调用共享插件源码 |
 | `relayNode/` | 出站中继节点（TypeScript） |
 | `deploy/` | 启动脚本与部署说明 |
 | `config/` | 示例配置（真实配置在 `models/config`） |

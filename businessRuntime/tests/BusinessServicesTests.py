@@ -2,9 +2,9 @@
 
 import concurrent.futures
 import hashlib
-import importlib.util
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -91,11 +91,11 @@ class BusinessServicesTests(unittest.TestCase):
             env = {"SYNLOVE_REMINDERS_DB": str(path / "reminders.db"),
                    "SYNLOVE_REMINDERS_CONFIG": str(path / "absent.json")}
             with patch.dict(os.environ, env):
-                spec = importlib.util.spec_from_file_location("isolatedReminder", ROOT / "reminders" / "reminderService.py")
-                module = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(module)
-                module.add("到点测试", in_seconds=10)
-                with closing(module.connect()) as db, db:
+                from pluginService.plugins.reminders.ReminderTick import ReminderTick
+                module = ReminderTick()
+                plugin = module.app.plugin('reminders')
+                plugin.add({'text': '到点测试', 'inSeconds': 10})
+                with plugin.repo.db.session() as db:
                     db.execute("UPDATE reminders SET next_at='2020-01-01 00:00:00'")
                 from channels.NotificationPublisher import NotificationPublisher
                 push = NotificationPublisher.push
@@ -111,6 +111,74 @@ class BusinessServicesTests(unittest.TestCase):
                 self.assertEqual(module.fire_due(), 0)
                 self.assertEqual(len(self.notifications.pending()), 1)
                 self.assertFalse((path / "notifications.sqlite").exists())
+
+    def test_reminder_canonical_worker_preserves_disabled_and_custom_paths(self):
+        """无参数；真实Worker使用后台自定义库与独立开关，启用后仅经Channels/Facts入队一次。"""
+        from kernel.registry.ServiceCatalog import ServiceCatalog
+        from kernel.storage.SqlDatabase import SqlDatabase
+        from microServices.McpAdapter import McpAdapter
+        from microServices.ServiceHost import ServiceHost
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            old = root / 'newsDigest/config/newsDigest.json'
+            old.parent.mkdir(parents=True)
+            old.write_text('{"push":{"enabled":false}}', encoding='utf-8')
+            config = root / 'services.json'
+            settings = json.loads(Path(os.environ['SYNLOVE_SERVICE_CONFIG']).read_text(encoding='utf-8'))
+            settings['services']['reminders'] = {'baseURL': 'http://127.0.0.1:1/v1',
+                'management': 'external', 'background': False, 'databasePath': 'custom/reminders.sqlite',
+                'businessConfigPath': 'custom/reminders.json'}
+            config.write_text(json.dumps(settings), encoding='utf-8')
+            host = ServiceHost('reminders', ServiceCatalog(config), root=root)
+            try:
+                self.assertNotEqual(host.worker_root, root)
+                env = host.worker_environment()
+                db = root / 'custom/reminders.sqlite'
+                flag = root / 'custom/reminders.json'
+                self.assertEqual(Path(env['SYNLOVE_REMINDERS_DB']), db)
+                self.assertEqual(Path(env['SYNLOVE_REMINDERS_CONFIG']), flag)
+                def call(message):
+                    """message为MCP请求；每次使用新的单次Worker适配器，不复用已关闭实例。"""
+                    return McpAdapter(host.worker_root, 'reminders', 15, env).call(message)
+                result = call({'id': 1, 'method': 'tools/call', 'params': {
+                    'name': 'remind_add', 'arguments': {'text': '禁用测试', 'inSeconds': 60}}})
+                self.assertFalse(result['result'].get('isError'), result)
+                with SqlDatabase(db).session() as conn:
+                    conn.execute("UPDATE reminders SET next_at='2020-01-01 00:00:00'")
+                self.assertEqual(call({'id': 2, 'method': 'service/tick'})['result']['fired'], 0)
+                self.assertEqual(host.business_snapshot()['total'], 1)
+                self.assertEqual(self.notifications.pending(), [])
+                old.unlink()
+                flag.write_text('{"push":{"enabled":true}}', encoding='utf-8')
+                self.assertEqual(call({'id': 3, 'method': 'service/tick'})['result']['fired'], 1)
+                self.assertEqual(call({'id': 4, 'method': 'service/tick'})['result']['fired'], 0)
+                self.assertEqual(len(self.notifications.pending()), 1)
+                self.assertFalse((root / 'runtime/reminders.db').exists())
+            finally:
+                host.close()
+
+    def test_backend_setup_preserves_legacy_disabled_settings(self):
+        """无参数；真实部署初始化快照旧禁用设置，重复初始化不覆盖独立配置或创建提醒库。"""
+        from BackendSetup import BackendSetup
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'businessRuntime'
+            for name in ('config/serviceConfig.example.json', 'newsDigest/config/newsDigest.example.json',
+                         'videoDigest/config/videoDigest.example.json'):
+                dest = root / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / name, dest)
+            node = root.parent / 'relayNode/config'
+            node.mkdir(parents=True)
+            shutil.copy2(ROOT.parent / 'relayNode/config/node.example.json', node / 'node.example.json')
+            old = root / 'newsDigest/config/newsDigest.json'
+            old.write_text('{"push":{"enabled":false}}', encoding='utf-8')
+            BackendSetup(root).initialize_files()
+            flag = root / 'reminders/config/reminderConfig.json'
+            self.assertFalse(json.loads(flag.read_text(encoding='utf-8'))['push']['enabled'])
+            flag.write_text('{"push":{"enabled":true}}', encoding='utf-8')
+            BackendSetup(root).initialize_files()
+            self.assertTrue(json.loads(flag.read_text(encoding='utf-8'))['push']['enabled'])
+            self.assertFalse((root / 'runtime/reminders.db').exists())
 
     def test_schedule_survives_restart(self):
         """每日计划写入后重新打开，确认领取只消费一次，禁用计划不会继续领取。"""

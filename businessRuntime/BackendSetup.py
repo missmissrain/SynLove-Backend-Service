@@ -21,6 +21,11 @@ class BackendSetup:
             if not path.exists():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(self.root / folder / (stem + ".example.json"), path)
+        from kernel.registry.ServiceCatalog import ServiceCatalog
+        from microServices.LegacyReminderSettings import LegacyReminderSettings
+        cfg = ServiceCatalog(self.root / 'config/serviceConfig.json').get_service('reminders')
+        LegacyReminderSettings(self.root).ensure_config(self.root / (cfg.get('businessConfigPath') or
+            'reminders/config/reminderConfig.json'))
         relay = self.root.parent / "relayNode"
         target = relay / "config" / "node.json"
         if not target.exists():

@@ -34,15 +34,20 @@ class ServiceHost:
     SERVICES = ("reminders", "digest", "video", "crawler")
 
     def __init__(self, name, registry, root=ROOT):
-        """name为固定服务；registry提供配置；root为后台数据根，新闻/采集/视频源码取自共享Worker。"""
+        """name为固定服务；registry提供配置；root为后台数据根，四项业务源码均取共享Worker。"""
         if name not in self.SERVICES:
             raise ValueError("未知业务服务")
         self.name, self.root, self.cfg = name, Path(root), registry.get_service(name)
-        self.worker_root = Path(inspect.getfile(McpAdapter)).resolve().parents[1] if name in ("digest", "crawler", "video") else self.root
-        if name in ("digest", "crawler", "video") and importlib.util.find_spec("jsonschema") is None:
+        self.worker_root = Path(inspect.getfile(McpAdapter)).resolve().parents[1]
+        if importlib.util.find_spec("jsonschema") is None:
             raise RuntimeError("规范插件Worker缺少jsonschema，请配置共享依赖环境后启动")
         if (self.root / "runtime" / "migrationInProgress.json").exists():
             raise RuntimeError("数据导入未完成，拒绝启动")
+        if name == 'reminders':
+            from microServices.LegacyReminderSettings import LegacyReminderSettings
+            path = (self.root / (self.cfg.get('businessConfigPath') or os.environ.get('SYNLOVE_REMINDERS_CONFIG')
+                                or 'reminders/config/reminderConfig.json')).resolve()
+            self.reminder_config = LegacyReminderSettings(self.root).ensure_config(path)
         from microServices.FeatureReadiness import FeatureReadiness
         self.readiness = FeatureReadiness(self.root, name, registry)
         self.config_path = str(registry.path.resolve())
@@ -83,6 +88,10 @@ class ServiceHost:
     def worker_environment(self):
         """无参数；统一业务执行与只读API的服务端路径，避免读写落到不同数据库。"""
         env = {"SYNLOVE_SERVICE_DATA_DIR": str(self.state), "SYNLOVE_SERVICE_CONFIG": self.config_path}
+        if self.name == 'reminders':
+            env['SYNLOVE_REMINDERS_DB'] = str((self.root / (self.cfg.get('databasePath') or
+                os.environ.get('SYNLOVE_REMINDERS_DB') or 'runtime/reminders.db')).resolve())
+            env['SYNLOVE_REMINDERS_CONFIG'] = str(self.reminder_config)
         if self.cfg.get("databasePath") and self.name in ("reminders", "digest"):
             env["SYNLOVE_" + self.name.upper() + "_DB"] = str((self.root / self.cfg["databasePath"]).resolve())
         if self.name == "digest":
