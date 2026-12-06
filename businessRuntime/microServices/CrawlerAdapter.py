@@ -79,7 +79,7 @@ class CrawlerAdapter:
             raise ValueError("mode只允许http或browser")
         try:
             if mode == "browser":
-                from microServices.WebCollection import WebCollection
+                from pluginService.plugins.crawler.WebCollection import WebCollection
                 text = WebCollection(self.root).collect(str(args.get("url", "")), args.get("summarize", True))
             else:
                 text = self.fetch_http(str(args.get("url", "")))

@@ -146,3 +146,5 @@ digest宿主的工具发现、任务执行和快照均使用规范personal-agent
 规范新闻日程规则已归入pluginService.plugins.news.NewsSchedule。后台宿主和测试切同一类，删除90行旧ScheduleStore；无兼容导入壳，仍使用原SQLite表、计划键和数据路径。本机后台7项及真实Hub/Node完整14项闭环通过；部署时需使用包含NewsSchedule的新规范源码。
 
 浏览器启动类也已移至规范crawler插件，WebCollection与FeatureReadiness共用同一BrowserRuntime，删除后台原实现。4项兼容单测、5项抓取边界、后台7项、真实Hub/Node 14项及实际Edge内存页面冒烟通过；浏览器资料和生产服务未被操作。浏览器采集逻辑与跨插件MCP仍需继续迁移。
+
+网页渲染WebCollection及提示词已移至规范crawler插件，后台原实现删除，CrawlerAdapter实际调用改用所属类。资源读取只走公共HttpText，浏览器上下文统一拦截覆盖弹窗。13项相关单测、后台错误4项/业务7项、真实Hub/Node 14项及实际Edge测试HTML渲染通过；新闻公开MCP调用仍待切换。
