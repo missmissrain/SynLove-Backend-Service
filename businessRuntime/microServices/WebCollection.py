@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from microServices.CrawlerAdapter import CrawlerAdapter
-from microServices.BrowserRuntime import BrowserRuntime
+from pluginService.plugins.crawler.BrowserRuntime import BrowserRuntime
 
 
 class WebCollection:

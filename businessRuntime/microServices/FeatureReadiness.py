@@ -8,7 +8,7 @@ import threading
 from urllib.parse import urlsplit, urlunsplit
 from pathlib import Path
 from kernel.transport.ServiceTransport import ServiceTransport
-from microServices.BrowserRuntime import BrowserRuntime
+from pluginService.plugins.crawler.BrowserRuntime import BrowserRuntime
 
 
 class FeatureReadiness:
