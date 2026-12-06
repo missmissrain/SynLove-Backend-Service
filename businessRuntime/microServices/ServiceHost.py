@@ -280,8 +280,8 @@ class ServiceHost:
     def schedule_tick(self):
         """无参数；领取到期的提醒或当日日报并提交执行，供内部循环与外部调度者共用。"""
         import time
-        from microServices.ScheduleStore import ScheduleStore
-        schedule = ScheduleStore(self.root, self.state / "schedule.sqlite") if self.name == "digest" else None
+        from pluginService.plugins.news.NewsSchedule import NewsSchedule
+        schedule = NewsSchedule(self.root, self.state / "schedule.sqlite") if self.name == "digest" else None
         try:
             if self.slot.locked():
                 return {"ok": True, "skipped": "busy"}

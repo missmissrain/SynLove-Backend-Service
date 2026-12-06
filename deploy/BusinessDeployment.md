@@ -142,3 +142,5 @@ digest宿主的工具发现、任务执行和快照均使用规范personal-agent
 本机后台7项与真实Hub/Node完整14项闭环通过，含RSS/模型替身→规范新闻子进程→Channels/Facts持久通知→Hub接收→QQ收据去重。生产代码净减735行；服务器复验随后记录。旧提醒的新闻配置开关耦合尚未迁移，不能直接套用新闻切换逻辑。
 
 服务器首轮7项通过但新闻闭环失败，隔离复现为jsonschema未在Worker的PYTHONPATH中。启动脚本现将规范源码排首位并保留已有依赖路径，requirements声明jsonschema；新闻宿主在缺依赖时于接任务前明确失败。缺依赖的测试断言同时验证未创建数据目录，PowerShell入口语法检查、本机7项和14项闭环再次通过。该修复独立记账，不掩盖首轮服务器失败。
+
+规范新闻日程规则已归入pluginService.plugins.news.NewsSchedule。后台宿主和测试切同一类，删除90行旧ScheduleStore；无兼容导入壳，仍使用原SQLite表、计划键和数据路径。本机后台7项及真实Hub/Node完整14项闭环通过；部署时需使用包含NewsSchedule的新规范源码。

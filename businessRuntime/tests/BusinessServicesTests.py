@@ -24,7 +24,7 @@ from facts.FactsService import FactsService
 from facts.notifications.NotificationApi import NotificationApi
 from facts.NotificationClient import NotificationClient
 from microServices.CrawlerAdapter import CrawlerAdapter
-from microServices.ScheduleStore import ScheduleStore
+from pluginService.plugins.news.NewsSchedule import NewsSchedule
 from kernel.process.ServiceLease import ServiceLease
 from BusinessDataImport import BusinessDataImport
 from BackendSupervisor import BackendSupervisor
@@ -116,12 +116,12 @@ class BusinessServicesTests(unittest.TestCase):
         """每日计划写入后重新打开，确认领取只消费一次，禁用计划不会继续领取。"""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "schedule.sqlite"
-            store = ScheduleStore(Path(folder), path)
+            store = NewsSchedule(Path(folder), path)
             store.configure({"action": "set", "time": "00:00"}, None)
             key = store.claim_due()
             self.assertIsNotNone(key)
             store.confirm_enqueued(key)
-            self.assertIsNone(ScheduleStore(Path(folder), path).claim_due())
+            self.assertIsNone(NewsSchedule(Path(folder), path).claim_due())
             store.configure({"action": "disable"}, None)
             self.assertIsNone(store.claim_due())
 
