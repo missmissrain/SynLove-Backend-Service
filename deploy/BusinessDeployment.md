@@ -115,4 +115,4 @@ node tests/BusinessRelayTests.mjs
 
 部署前必须配置serviceConfig.services.channels的地址与独立凭据，并启动对应Channels/Facts。Facts的notificationDatabasePath应显式指向已备份的旧通知库，维持旧通知ID与未确认记录；停掉旧SQL生产者后才能切换，不能将默认新空库误当迁移完成。本轮未改生产库、未清除旧通知。
 
-验证：BusinessServicesTests 6项真实HTTP回归通过（30次并发入队、确认后重试、提醒入队后崩溃重试）；主仓BusinessRelayTests完整14项闭环通过，真实新闻Worker经Channels/Facts/Hub接回，QQ为替身且重启不重发。生产源码净减84行。
+验证：BusinessServicesTests 6项真实HTTP回归通过（30次并发入队、确认后重试、提醒入队后崩溃重试）；主仓BusinessRelayTests完整14项闭环通过，真实新闻Worker经Channels/Facts/Hub接回，QQ为替身且重启不重发。生产源码净减70行。
