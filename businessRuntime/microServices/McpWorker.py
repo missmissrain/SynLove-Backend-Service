@@ -16,7 +16,6 @@ class McpWorker:
 
     MODULES = {
         "reminders": "reminders/mcp/reminderMcp.py",
-        "video": "videoDigest/mcp/videoMcp.py",
     }
 
     def __init__(self, name):

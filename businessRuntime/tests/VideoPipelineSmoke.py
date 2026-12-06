@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "videoDigest")]
+sys.path.insert(0, str(ROOT))
 
 
 class VideoPipelineSmoke:
@@ -62,7 +62,7 @@ class VideoPipelineSmoke:
                 previous = os.environ.get("SYNLOVE_SERVICE_CONFIG")
                 os.environ["SYNLOVE_SERVICE_CONFIG"] = str(registry)
                 try:
-                    from pipeline.videoPipeline import videoPipeline
+                    from pluginService.plugins.video.pipeline.videoPipeline import videoPipeline
                     config = json.loads((ROOT / "videoDigest/config/videoDigest.example.json").read_text(encoding="utf-8-sig"))
                     config.update({"frames": 2, "frameWidth": 160, "cellWidth": 160})
                     report, summary = videoPipeline(config, root).run(str(video), frames=2)

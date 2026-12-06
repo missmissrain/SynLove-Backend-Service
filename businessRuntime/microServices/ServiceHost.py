@@ -34,12 +34,12 @@ class ServiceHost:
     SERVICES = ("reminders", "digest", "video", "crawler")
 
     def __init__(self, name, registry, root=ROOT):
-        """name为固定服务；registry提供配置；root为后台数据根，新闻/采集源码取自共享Worker。"""
+        """name为固定服务；registry提供配置；root为后台数据根，新闻/采集/视频源码取自共享Worker。"""
         if name not in self.SERVICES:
             raise ValueError("未知业务服务")
         self.name, self.root, self.cfg = name, Path(root), registry.get_service(name)
-        self.worker_root = Path(inspect.getfile(McpAdapter)).resolve().parents[1] if name in ("digest", "crawler") else self.root
-        if name in ("digest", "crawler") and importlib.util.find_spec("jsonschema") is None:
+        self.worker_root = Path(inspect.getfile(McpAdapter)).resolve().parents[1] if name in ("digest", "crawler", "video") else self.root
+        if name in ("digest", "crawler", "video") and importlib.util.find_spec("jsonschema") is None:
             raise RuntimeError("规范插件Worker缺少jsonschema，请配置共享依赖环境后启动")
         if (self.root / "runtime" / "migrationInProgress.json").exists():
             raise RuntimeError("数据导入未完成，拒绝启动")
@@ -103,6 +103,10 @@ class ServiceHost:
                 (self.root / self.cfg["businessConfigPath"]).resolve())
         if self.name == "video" and self.cfg.get("workDir"):
             env["SYNLOVE_VIDEO_WORK_DIR"] = str((self.root / self.cfg["workDir"]).resolve())
+        if self.name == "video":
+            env["SYNLOVE_VIDEO_DATA_ROOT"] = str(self.root.resolve())
+            env["SYNLOVE_VIDEO_CONFIG"] = str((self.root / (self.cfg.get("businessConfigPath") or
+                os.environ.get("SYNLOVE_VIDEO_CONFIG") or "videoDigest/config/videoDigest.json")).resolve())
         if self.name == "memory":
             if self.cfg.get("timelineDir"):
                 env["SYNLOVE_MEMORY_TIMELINE_DIR"] = str((self.root / self.cfg["timelineDir"]).resolve())
@@ -234,20 +238,9 @@ class ServiceHost:
 
     def publish_reports(self, result):
         """result为视频MCP结果；只发布reports目录内报表，附带下载ID替代跨机路径。"""
-        body = result.get("result", {})
-        for block in body.get("content", []):
-            text = block.get("text", "")
-            match = re.search(r"(?:报表：|已生成报表：)\s*(.+)", text)
-            if match and Path(match[1].strip()).is_file():
-                report = Path(match[1].strip()).resolve()
-                work = self.root / self.cfg["workDir"] if self.cfg.get("workDir") else self.root / "runtime"
-                allowed = (work / "reports").resolve()
-                if not report.is_relative_to(allowed):
-                    raise ValueError("报表不在视频服务输出目录内")
-                from microServices.ReportBundle import ReportBundle
-                key = ReportBundle(work).publish(report, self.files)
-                block["text"] = text[:match.start()] + "报表文件ID：" + key
-                body.setdefault("artifacts", []).append({"id": key, "name": "report.zip"})
+        work = self.root / (self.cfg.get("workDir") or "runtime")
+        from pluginService.plugins.video.report.ReportBundle import ReportBundle
+        ReportBundle(work).publish_result(result, self.files)
 
     def core_request(self, method, path, body=None):
         """method/path为GUI请求；只转发固定本机控制台API，禁止客户端选择上游地址。"""
