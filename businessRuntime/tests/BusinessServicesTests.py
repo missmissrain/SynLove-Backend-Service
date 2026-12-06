@@ -8,6 +8,8 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -15,7 +17,12 @@ from contextlib import closing
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from microServices.NotificationStore import NotificationStore
+sys.path.append(str(ROOT.parent))
+from channels.NotificationPublisher import NotificationPublisher
+from channels.GatewayService import GatewayService
+from facts.FactsService import FactsService
+from facts.notifications.NotificationApi import NotificationApi
+from facts.NotificationClient import NotificationClient
 from microServices.CrawlerAdapter import CrawlerAdapter
 from microServices.ScheduleStore import ScheduleStore
 from microServices.ServiceLease import ServiceLease
@@ -26,30 +33,62 @@ from BackendSupervisor import BackendSupervisor
 class BusinessServicesTests(unittest.TestCase):
     """验证通知去重、故障恢复、单实例与迁移边界，不使用正式数据库。"""
 
+    def setUp(self):
+        """无参数；真实Channels和Facts使用临时库，后台业务只能通过HTTP入队。"""
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.facts = FactsService(root, port=0, notifications=NotificationApi(root, {}))
+        self.start_service(self.facts)
+        cfg = {"version": 1, "services": {
+            "facts": {"baseURL": "http://127.0.0.1:%d/v1" % self.facts.server.server_port,
+                      "management": "external", "timeoutSeconds": 15}}}
+        self.notifications = NotificationClient(config=cfg["services"]["facts"])
+        self.gateway = GatewayService(root, port=0, notification_config={})
+        self.gateway.gateway.relay.notifications = self.notifications
+        self.start_service(self.gateway)
+        cfg["services"]["channels"] = {
+            "baseURL": "http://127.0.0.1:%d/v1" % self.gateway.server.server_port,
+            "management": "external", "timeoutSeconds": 15}
+        path = root / "serviceConfig.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.env = patch.dict(os.environ, {"SYNLOVE_SERVICE_CONFIG": str(path)})
+        self.env.start()
+
+    def start_service(self, service):
+        """service为本测试HTTP宿主；等待其绑定随机端口。"""
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        for _ in range(500):
+            if service.server is not None:
+                return
+            time.sleep(.01)
+        self.fail("测试服务未建立监听")
+
+    def tearDown(self):
+        """无参数；只关闭测试拥有的服务、环境覆盖和临时库。"""
+        for service in (self.gateway, self.facts):
+            service.server.shutdown()
+            service.server.server_close()
+        self.env.stop()
+        self.temp.cleanup()
+
     def test_concurrent_notifications_and_receipts(self):
-        """并发重复200次写入同一业务ID，确认与重新打开后仍只能产生一条通知。"""
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "queue.sqlite"
-            store = NotificationStore(path)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
-                ids = list(pool.map(lambda _: store.enqueue("测试新闻", "news-1"), range(200)))
-            self.assertEqual(len(set(ids)), 1)
-            self.assertEqual(self.pending_count(path), 1)
-            # 本测试只验证遗留写入者：构造Facts已确认的磁盘状态，真实确认接口另由主仓HTTP测试覆盖。
-            with closing(sqlite3.connect(path)) as db, db:
-                db.execute('UPDATE notifications SET acked=1 WHERE id=?', (ids[0],))
-            reopened = NotificationStore(path)
-            self.assertEqual(reopened.enqueue("测试新闻", "news-1"), ids[0])
-            self.assertEqual(self.pending_count(path), 0)
-            with self.assertRaises(ValueError):
-                reopened.enqueue("被篡改的消息", "news-1")
+        """并发HTTP重复入队，确认后重新构造生产者仍保留同一收据。"""
+        publisher = NotificationPublisher()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            ids = list(pool.map(lambda _: publisher.push("测试新闻", "news-1")["id"], range(30)))
+        self.assertEqual(len(set(ids)), 1)
+        self.assertEqual(len(self.notifications.pending()), 1)
+        self.notifications.acknowledge(ids[0])
+        self.assertEqual(NotificationPublisher().push("测试新闻", "news-1")["id"], ids[0])
+        self.assertEqual(self.notifications.pending(), [])
+        with self.assertRaisesRegex(RuntimeError, "400"):
+            publisher.push("被篡改的消息", "news-1")
 
     def test_reminder_crash_after_enqueue(self):
         """模拟通知已落库但提醒未确认，下一轮不得生成第二条消息，最终更新提醒为done。"""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
             env = {"SYNLOVE_REMINDERS_DB": str(path / "reminders.db"),
-                   "SYNLOVE_NOTIFICATION_DB": str(path / "notifications.sqlite"),
                    "SYNLOVE_REMINDERS_CONFIG": str(path / "absent.json")}
             with patch.dict(os.environ, env):
                 spec = importlib.util.spec_from_file_location("isolatedReminder", ROOT / "reminders" / "reminderService.py")
@@ -58,24 +97,20 @@ class BusinessServicesTests(unittest.TestCase):
                 module.add("到点测试", in_seconds=10)
                 with closing(module.connect()) as db, db:
                     db.execute("UPDATE reminders SET next_at='2020-01-01 00:00:00'")
-                from newsDigest.push.qqPush import qqPush
-                push = qqPush.push
+                from channels.NotificationPublisher import NotificationPublisher
+                push = NotificationPublisher.push
 
                 def crash_after_write(pusher, text, event_key=None):
                     """先真实写入通知，再模拟进程在业务确认前失败。"""
                     push(pusher, text, event_key)
                     raise RuntimeError("simulated_crash")
 
-                with patch.object(qqPush, "push", crash_after_write):
+                with patch.object(NotificationPublisher, "push", crash_after_write):
                     self.assertEqual(module.fire_due(), 0)
                 self.assertEqual(module.fire_due(), 1)
                 self.assertEqual(module.fire_due(), 0)
-                self.assertEqual(self.pending_count(path / "notifications.sqlite"), 1)
-
-    def pending_count(self, path):
-        """path为测试库；只读统计磁盘待收数量，独立核验遗留写入去重，不复造通知业务接口。"""
-        with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
-            return db.execute('SELECT COUNT(*) FROM notifications WHERE acked IS NULL').fetchone()[0]
+                self.assertEqual(len(self.notifications.pending()), 1)
+                self.assertFalse((path / "notifications.sqlite").exists())
 
     def test_schedule_survives_restart(self):
         """每日计划写入后重新打开，确认领取只消费一次，禁用计划不会继续领取。"""

@@ -119,7 +119,7 @@ def remove(reminder_id):
 
 def fire_due():
     """触发所有到点提醒，返回本次推送条数。"""
-    from newsDigest.push.qqPush import qqPush
+    from channels.NotificationPublisher import NotificationPublisher
     import json
 
     conn = connect()
@@ -137,7 +137,7 @@ def fire_due():
         path = ROOT / "newsDigest" / "config" / "newsDigest.json"
     config = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
     enabled = (config.get("push") or {}).get("enabled", True)
-    pusher = qqPush() if enabled else None
+    pusher = NotificationPublisher() if enabled else None
 
     sent = 0
     for reminder_id, text, daily_at, due_at in due:

@@ -108,3 +108,11 @@ node tests/BusinessRelayTests.mjs
 后台测试运行包SHA256：FD9B05DD6B87808A2EA0DAB34BCA2CC44F7450F3B3365F3A94AC859DC5252C8C。主仓清单与脱敏证据已同步；旧SQL入队生产者与后台部署源仍待迁。
 
 共享HTTP内核只从显式 `-AgentRoot` 的源码加载，并通过 `PYTHONPATH` 继承到宿主和Worker。路径缺失直接报错；不再猜测相邻personal-agent安装。直接运行Python入口时也必须显式配置该PYTHONPATH。
+
+## 结果通知写入口切换（2026-12-07）
+
+后台新闻、提醒和视频结果统一调用规范源码channels.NotificationPublisher，经Channels POST /v1/notifications再由Facts持久化。旧qqPush与NotificationStore已删除；后台不再传SYNLOVE_NOTIFICATION_DB。其他业务副本仍待迁。
+
+部署前必须配置serviceConfig.services.channels的地址与独立凭据，并启动对应Channels/Facts。Facts的notificationDatabasePath应显式指向已备份的旧通知库，维持旧通知ID与未确认记录；停掉旧SQL生产者后才能切换，不能将默认新空库误当迁移完成。本轮未改生产库、未清除旧通知。
+
+验证：BusinessServicesTests 6项真实HTTP回归通过（30次并发入队、确认后重试、提醒入队后崩溃重试）；主仓BusinessRelayTests完整14项闭环通过，真实新闻Worker经Channels/Facts/Hub接回，QQ为替身且重启不重发。生产源码净减84行。

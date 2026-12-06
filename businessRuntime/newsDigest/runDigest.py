@@ -37,7 +37,7 @@ from sources.rsshubSource import rsshubSource      # noqa: E402
 from sources.hotSource import hotSource            # noqa: E402
 from store.newsStore import newsStore              # noqa: E402
 from filter.gemmaFilter import gemmaFilter         # noqa: E402
-from push.qqPush import qqPush                      # noqa: E402
+from channels.NotificationPublisher import NotificationPublisher                      # noqa: E402
 
 LOG_PATH = Path(os.environ.get("SYNLOVE_DIGEST_LOG") or ROOT / "runtime" / "news-digest.log")
 
@@ -128,7 +128,7 @@ def main():
             log("新闻推送通道未启用，本轮仅生成预览")
             return 0
 
-        pusher = qqPush()
+        pusher = NotificationPublisher()
         result = pusher.push(message)
         store.record_push("notifications", result["ok"], message, result["detail"])
         if result["ok"]:

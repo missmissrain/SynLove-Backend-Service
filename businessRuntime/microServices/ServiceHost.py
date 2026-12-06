@@ -78,7 +78,6 @@ class ServiceHost:
     def worker_environment(self):
         """无参数；统一业务执行与只读API的服务端路径，避免读写落到不同数据库。"""
         env = {"SYNLOVE_SERVICE_DATA_DIR": str(self.state), "SYNLOVE_SERVICE_CONFIG": self.config_path}
-        env["SYNLOVE_NOTIFICATION_DB"] = str(self.root / "runtime" / "notifications.sqlite")
         if self.cfg.get("databasePath") and self.name in ("reminders", "digest"):
             env["SYNLOVE_" + self.name.upper() + "_DB"] = str((self.root / self.cfg["databasePath"]).resolve())
         if self.cfg.get("databasePath") and self.name == "state":
