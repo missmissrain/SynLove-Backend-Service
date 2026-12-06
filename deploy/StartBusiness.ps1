@@ -14,7 +14,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $sharedRoot "kernel\transport\Servic
   throw "AgentRoot 缺少共享 kernel/transport/ServiceTransport.py"
 }
 # 显式共享源码传给宿主及所有Worker，不根据相邻目录猜测安装版本。
-$env:PYTHONPATH = $sharedRoot
+$pathEntries = @($sharedRoot, $env:PYTHONPATH) | Where-Object { $_ }
+$env:PYTHONPATH = $pathEntries -join [IO.Path]::PathSeparator
 
 $setupArgs = @((Join-Path $serviceRoot "businessRuntime\BackendSetup.py"))
 if ($ExistingNodeConfig) { $setupArgs += @("--existing-node-config", $ExistingNodeConfig) }

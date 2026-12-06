@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import json
 import inspect
+import importlib.util
 import os
 import re
 import sys
@@ -38,6 +39,8 @@ class ServiceHost:
             raise ValueError("未知业务服务")
         self.name, self.root, self.cfg = name, Path(root), registry.get_service(name)
         self.worker_root = Path(inspect.getfile(McpAdapter)).resolve().parents[1] if name == "digest" else self.root
+        if name == "digest" and importlib.util.find_spec("jsonschema") is None:
+            raise RuntimeError("规范新闻Worker缺少jsonschema，请配置共享依赖环境后启动")
         if (self.root / "runtime" / "migrationInProgress.json").exists():
             raise RuntimeError("数据导入未完成，拒绝启动")
         from microServices.FeatureReadiness import FeatureReadiness

@@ -150,6 +150,11 @@ class BusinessServicesTests(unittest.TestCase):
                         self.assertTrue((host.worker_root / 'pluginService/plugins/news/Plugin.py').is_file())
                     finally:
                         host.close()
+            blocked = root / 'missingDependency'
+            with patch('microServices.ServiceHost.importlib.util.find_spec', return_value=None):
+                with self.assertRaisesRegex(RuntimeError, 'jsonschema'):
+                    ServiceHost('digest', ServiceCatalog(config), root=blocked)
+            self.assertFalse(blocked.exists())
 
     def test_exclusive_service_lock(self):
         """同一状态目录第二个调度实例必须被拒绝，释放后才能重新获得锁。"""

@@ -140,3 +140,5 @@ BusinessServicesTests 6项、真实Hub/Node闭环14项、共享McpAdapterLifecyc
 digest宿主的工具发现、任务执行和快照均使用规范personal-agent Worker和news插件。数据库、业务配置和日志显式绑定原后台数据根，默认与自定义路径均有隔离验证。删除后台8个新闻Python文件及旧快照SQL，不保留业务转发壳；配置模板和实际数据库保留。
 
 本机后台7项与真实Hub/Node完整14项闭环通过，含RSS/模型替身→规范新闻子进程→Channels/Facts持久通知→Hub接收→QQ收据去重。生产代码净减735行；服务器复验随后记录。旧提醒的新闻配置开关耦合尚未迁移，不能直接套用新闻切换逻辑。
+
+服务器首轮7项通过但新闻闭环失败，隔离复现为jsonschema未在Worker的PYTHONPATH中。启动脚本现将规范源码排首位并保留已有依赖路径，requirements声明jsonschema；新闻宿主在缺依赖时于接任务前明确失败。缺依赖的测试断言同时验证未创建数据目录，PowerShell入口语法检查、本机7项和14项闭环再次通过。该修复独立记账，不掩盖首轮服务器失败。
