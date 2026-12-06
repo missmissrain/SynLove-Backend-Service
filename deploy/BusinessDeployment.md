@@ -122,3 +122,9 @@ node tests/BusinessRelayTests.mjs
 后台监督、宿主、管理器、网页收集、新闻配置/筛选和视频转写/视觉/报告的9个调用文件已切规范kernel.registry.ServiceCatalog，旧154行ServiceRegistry删除。配置仍使用显式SYNLOVE_SERVICE_CONFIG；由StartBusiness的AgentRoot指定规范源码，不复制新类、不猜相邻安装。
 
 BusinessServicesTests 6项与真实BusinessRelayTests完整14项闭环通过，覆盖后台实际新闻Worker、模型配置读取、服务健康及失败变灰。ServiceCatalog的其他登记入口、watchdog和跨语言登记仍需继续收束，不能据此宣称U02全部完成。
+
+## 模型HTTP客户端副本退役（2026-12-07）
+
+删除后台104行ServiceClient副本。新闻、网页收集、视频转写/视觉/报告原有导入通过显式AgentRoot加载规范services.ServiceClient，实际HTTP统一经BinaryHttpClient；没有复制新实现或保留转发壳。后台工作目录实测模块路径指向规范personal-agent源码。
+
+真实BusinessRelayTests 14项闭环通过；公共ServiceBoundaryTest 22项、HttpProbeTests 5项、VoiceProbeTests 3项通过，覆盖字节上传、模型协议、流式首包与安全边界。凭据、CA解析和模型生命周期其他副本尚未迁移，未改变实际模型服务配置。
