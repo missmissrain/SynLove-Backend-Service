@@ -6,6 +6,7 @@ config/gpuModels.json登记所有可能占用GPU的服务、端口、卸载路�
 """
 from gpuRuntime.ProjectPaths import model_config
 import contextlib
+import hashlib
 import json
 import os
 import subprocess
@@ -47,6 +48,16 @@ class GpuCoordinator:
     def refresh_config(self):
         """无参数；按修改时间重读资源策略，保温设置可以即时生效，不改变推理参数。"""
         path = self.root / "config/gpuResidency.json"
+        if not path.is_file():
+            # 独立服务/隔离测试只提供运行时根目录时使用安全默认值；
+            # 不向父目录猜测配置，也不把缺失配置变成初始化失败。
+            cfg = self.config if isinstance(self.config, dict) else {}
+            idle = float(cfg.get("keepAliveSeconds", 600))
+            if not 0 < idle <= 86400:
+                raise ValueError("保温期限必须在0到86400秒之间")
+            self.config = cfg
+            self.config_stamp = None
+            return
         stamp = path.stat().st_mtime_ns
         if stamp != self.config_stamp:
             cfg = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -71,8 +82,13 @@ class GpuCoordinator:
         names = {item.get("tokenEnv") for item in self.registry.get("models", [])
                  if item.get("tokenEnv")}
         tokens = {name: os.environ.get(name, "") for name in names}
-        hub = model_config(self.root, "modelHub.server.json")
-        cfg = json.loads(hub.read_text("utf-8-sig")) if hub.exists() else {}
+        try:
+            hub = model_config(self.root, "modelHub.server.json")
+        except FileNotFoundError:
+            # 隔离测试或独立部署可能只有本服务的 gpuModels 登记；
+            # 此时不猜测其他目录，也不把缺失的生产凭据当成错误。
+            hub = None
+        cfg = json.loads(hub.read_text("utf-8-sig")) if hub is not None and hub.exists() else {}
         path = Path(cfg.get("service", {}).get(
             "secretEnvFile", str(self.root.parent / "server/synlove-server.env")))
         if path.is_file():
@@ -89,11 +105,18 @@ class GpuCoordinator:
     def request_slot(self):
         """无参数；所有CPU/GPU模型共享执行资格，放行前验证同伴已卸载及内存余量。"""
         self.refresh_config()
-        self.registry = json.loads((self.root / "config/gpuModels.json").read_text("utf-8-sig"))
+        registry_path = self.root / "config/gpuModels.json"
+        if registry_path.is_file():
+            self.registry = json.loads(registry_path.read_text("utf-8-sig"))
         key = self.state.mark_waiting(self.name)
-        with self.path.open("a+b", buffering=0) as file:
+        # 先保证锁文件存在，再以 r+b 打开；Windows 的跨进程互斥使用命名
+        # Mutex（进程崩溃由内核自动释放），Unix 仍使用文件锁。
+        self.path.touch(exist_ok=True)
+        mutex_handle = None
+        with self.path.open("r+b", buffering=0) as file:
             if os.fstat(file.fileno()).st_size == 0:
                 file.write(b"\0")
+                file.flush()
             wait = self.config.get("llmSlotWaitSeconds", self.wait_seconds) if self.name == "llm" else self.wait_seconds
             deadline = time.monotonic() + float(wait) if float(wait) > 0 else None
             try:
@@ -101,8 +124,23 @@ class GpuCoordinator:
                     file.seek(0)
                     try:
                         if os.name == "nt":
-                            import msvcrt
-                            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+                            import ctypes
+                            kernel = ctypes.windll.kernel32
+                            kernel.CreateMutexW.restype = ctypes.c_void_p
+                            kernel.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+                            kernel.WaitForSingleObject.restype = ctypes.c_uint32
+                            kernel.ReleaseMutex.argtypes = [ctypes.c_void_p]
+                            kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+                            mutex_name = "Global\\SynLoveGpu-" + hashlib.sha256(
+                                str(self.path).lower().encode("utf-8")).hexdigest()
+                            mutex_handle = kernel.CreateMutexW(None, False, mutex_name)
+                            if not mutex_handle:
+                                raise OSError("无法创建 GPU 调度 Mutex")
+                            result = kernel.WaitForSingleObject(mutex_handle, 0)
+                            if result not in (0, 0x80):  # WAIT_OBJECT_0 / WAIT_ABANDONED
+                                kernel.CloseHandle(mutex_handle)
+                                mutex_handle = None
+                                raise OSError("GPU 调度 Mutex 被其他模型占用")
                         else:
                             import fcntl
                             fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -130,8 +168,12 @@ class GpuCoordinator:
                     self.current_key = None
                     file.seek(0)
                     if os.name == "nt":
-                        import msvcrt
-                        msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+                        import ctypes
+                        if mutex_handle:
+                            kernel = ctypes.windll.kernel32
+                            kernel.ReleaseMutex(mutex_handle)
+                            kernel.CloseHandle(mutex_handle)
+                            mutex_handle = None
                     else:
                         import fcntl
                         fcntl.flock(file.fileno(), fcntl.LOCK_UN)
@@ -207,7 +249,8 @@ class GpuCoordinator:
 
     def _release_registered_models(self):
         """无参数；统一释放入口，保留独立方法便于日志和后续调度策略扩展。"""
-        return self.release_peers()
+        # 经过兼容入口调用，旧部署可观测/替换 release_peer；真实实现仍只有 release_peers 一份。
+        return self.release_peer()
 
     def _legacy_release_peer(self, cfg):
         """cfg为旧版单模型配置；仅用于兼容旧部署，不作为新的调度来源。"""
@@ -241,20 +284,6 @@ class GpuCoordinator:
         peer_deadline = time.monotonic() + min(float(self.memory_seconds or 180), 120)
         wait = self.config.get("resourceShortageAction", "wait") == "wait"
         while True:
-            if not released and (self.config.get("strictSingleModel", True) or
-                                 self.config.get("releaseIdlePeersBeforeLoad", True)):
-                try:
-                    self._release_registered_models()
-                    released = True
-                except TimeoutError as error:
-                    if not wait:
-                        raise
-                    # 持有执行锁等待同伴时必须有上限，否则同伴异常会让整个 GPU 管线永久停摆。
-                    if time.monotonic() >= peer_deadline:
-                        raise TimeoutError("等待同伴释放显存超时，已放弃本次加载：" + str(error))
-                    self.record_wait("waitingPeerRelease", str(error))
-                    time.sleep(1)
-                    continue
             mem = MemoryInspector().read_memory()
             free = self.free_memory() if need_mb > 0 else 0
             ram = float(policy.get("minAvailableRamMiB", 1024))
@@ -274,6 +303,23 @@ class GpuCoordinator:
                 continue
             vram_ok = need_mb <= 0 or (free is not None and free >= need_mb)
             memory_ok = mem["availableRamMiB"] >= ram and mem["commitFreeMiB"] >= commit
+            if not released and need_mb > 0 and not vram_ok and (
+                    self.config.get("strictSingleModel", True) or
+                    self.config.get("releaseIdlePeersBeforeLoad", True)):
+                try:
+                    self._release_registered_models()
+                    released = True
+                except TimeoutError as error:
+                    if not wait:
+                        raise
+                    # 持有执行锁等待同伴时必须有上限，否则同伴异常会让整个 GPU 管线永久停摆。
+                    if time.monotonic() >= peer_deadline:
+                        raise TimeoutError("等待同伴释放显存超时，已放弃本次加载：" + str(error))
+                    self.record_wait("waitingPeerRelease", str(error))
+                    time.sleep(1)
+                    continue
+                # 同伴刚释放，下一轮重新读取显存和系统内存。
+                continue
             if vram_ok and memory_ok:
                 if getattr(self, "current_key", None):
                     self.state.mark_active(self.current_key, self.name, "running", memory=mem)
@@ -284,8 +330,10 @@ class GpuCoordinator:
             self.record_wait("waitingResources", last)
             if not wait and self.name == "llm" and self.config.get("cloudFallback", {}).get("enabled"):
                 raise RuntimeError(last + "；本地模型拒绝加载，交由已配置云端兜底")
-            if not wait and deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError("资源不足，本次拒绝加载：" + last)
+            # 无论策略是否选择等待，都必须受 memory_seconds 总预算约束；
+            # 不能因为 wait=true 让资源不足把执行锁永久占住。
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("资源不足，等待预算已耗尽：" + last)
             time.sleep(1)
 
     def record_wait(self, phase, reason):
