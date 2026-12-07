@@ -50,17 +50,14 @@ class TerminalAdminHandler(BaseHTTPRequestHandler):
                 result={"ok":True,"bundle":manager.pairing_bundle(body)}
             elif self.path=="/v1/device/reserve" and method=="POST":
                 device=manager.store.reserve_device(body)
-                manager.write_snapshot()
                 result={"ok":True,"device":device}
             elif self.path.startswith("/v1/instance/") and method=="GET":
                 result={"ok":True,**manager.store.instance_state(self.path.split("/")[-1])}
             elif self.path=="/v1/instance/release" and method=="POST":
                 manager.store.release_instance(body["id"],body["bootId"])
-                manager.write_snapshot()
                 result={"ok":True}
             elif self.path=="/v1/device" and method=="POST":
                 manager.store.update_device(body["id"],body)
-                manager.write_snapshot()
                 result={"ok":True}
             elif self.path=="/v1/commands" and method=="POST":
                 result={"ok":True,"id":manager.queue_command(body["deviceId"],body["command"])}

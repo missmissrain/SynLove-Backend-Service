@@ -28,8 +28,8 @@ class TerminalManager:
         self.root.mkdir(parents=True,exist_ok=True)
         self.identity = DeviceIdentity(config["keyPath"])
         self.store = DeviceStore(self.root/"devices.sqlite")
-        # 设备清单只由 DeviceRegistry 导出，其他模块一律走 list()/get()。
-        self.registry = DeviceRegistry(self.store, self.root/"devices.json")
+        # 设备清单只由 DeviceRegistry 从仓储提供，禁止生成 devices.json 旁路。
+        self.registry = DeviceRegistry(self.store)
         self.audio_routes = AudioRouteClient(config.get("voiceGatewayToken", ""))
         router = VoicePlaybackRouter(self.store,
             config.get("voiceRoutingPath") or
@@ -83,7 +83,6 @@ class TerminalManager:
             "transport":body.get("transport","direct"), "parentId":body.get("parentId","")}
         if self.config.get("tlsCaFile"):
             bundle["tlsCaPem"] = Path(self.config["tlsCaFile"]).read_text(encoding="utf-8")
-        self.write_snapshot()
         return bundle
 
     def queue_command(self, device, command):
@@ -114,13 +113,8 @@ class TerminalManager:
         if body.get("op") != "heartbeat":
             raise ValueError("不支持的终端报文")
         reply = self.store.receive_heartbeat(device,body,envelope.get("nonce",""))
-        self.write_snapshot()
         # 升级期间旧客户端仍可接收旧格式回执，新客户端统一使用不可变载荷。
         return self.identity.sign_envelope(device,reply,encoded=envelope.get("encoding")=="base64-json")
-
-    def write_snapshot(self):
-        """无参数；交给 DeviceRegistry 刷新导出，本类不再直接写文件。"""
-        self.registry.refresh()
 
     def deliver_notifications(self):
         """无参数；将终端持久通知写入服务器既有收件箱，去重ID稳定，不直接调用平台发送。"""
