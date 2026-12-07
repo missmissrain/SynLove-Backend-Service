@@ -86,22 +86,26 @@ class DeviceStore:
             if db is not None:
                 db.close()
 
-    def list_devices(self):
-        """无参数；返回公开设备字段，隐藏公钥、接入码和凭据；在线需当前心跳有效。"""
+    def list_devices(self, observations=False):
+        """observations 为真时返回原始心跳和租约；默认保留管理端状态响应。"""
         with self.lock:
             result = []
             for row in self.db.execute("SELECT * FROM devices ORDER BY name"):
                 item = {key: row[key] for key in ("id", "name", "kind", "platform", "transport", "parentId", "enabled", "lastSeen")}
                 ready = bool(row["publicKey"])
                 supported = DeviceProfile.supports_direct_client(row["kind"], row["transport"])
-                item["online"] = bool(ready and supported and row["enabled"] and
-                                      row["lastSeen"] > 0 and
-                                      time.time() - row["lastSeen"] < self.offline_seconds)
+                if observations:
+                    item["leaseUntil"] = row["leaseUntil"]
+                else:
+                    item["online"] = bool(ready and supported and row["enabled"] and
+                                          row["lastSeen"] > 0 and
+                                          time.time() - row["lastSeen"] < self.offline_seconds)
                 item["identityReady"] = ready
                 item["adapterSupported"] = supported
-                item["status"] = ("disabled" if not row["enabled"] else
-                                  "reserved" if not ready else
-                                  "online" if item["online"] else "offline")
+                if not observations:
+                    item["status"] = ("disabled" if not row["enabled"] else
+                                      "reserved" if not ready else
+                                      "online" if item["online"] else "offline")
                 item["capabilities"] = json.loads(row["capabilities"])
                 item["settings"] = json.loads(row["settings"])
                 result.append(item)

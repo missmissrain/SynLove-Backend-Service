@@ -16,6 +16,7 @@ class DeviceRegistry:
         """无参数；从设备仓储读取当前清单。"""
         return self.store.list_devices()
 
-    def get(self, ident):
-        """ident为设备ID；返回单台设备，不存在时抛 ValueError。"""
-        return self.store.get_device(ident)
+    def observations(self):
+        """无参数；返回 Facts 推导在线状态所需的原始设备观测。"""
+        return {"devices": self.store.list_devices(observations=True),
+                "offlineSeconds": self.store.offline_seconds}

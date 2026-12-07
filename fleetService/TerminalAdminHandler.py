@@ -38,6 +38,8 @@ class TerminalAdminHandler(BaseHTTPRequestHandler):
             manager=self.server.manager
             if self.path=="/v1/devices" and method=="GET":
                 result={"ok":True,"devices":manager.registry.list()}
+            elif self.path=="/v1/device-observations" and method=="GET":
+                result={"ok":True,**manager.registry.observations()}
             elif self.path=="/v1/deviceTypes" and method=="GET":
                 result={"ok":True,**DeviceProfile.describe_types()}
             elif self.path=="/v1/health" and method=="GET":
