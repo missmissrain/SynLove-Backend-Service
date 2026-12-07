@@ -9,9 +9,9 @@
 import hashlib
 import json
 import os
-import sqlite3
 import tempfile
 from pathlib import Path
+from kernel.storage.SqlDatabase import SqlDatabase
 
 
 class DeviceDatabaseMigration:
@@ -40,17 +40,11 @@ class DeviceDatabaseMigration:
             temp_dir = Path(temp)
             inv_tmp, cmd_tmp = temp_dir / inventory.name, temp_dir / commands.name
             source_hash = self._file_hash(self.source)
-            source = sqlite3.connect(str(self.source))
-            try:
-                source.row_factory = sqlite3.Row
+            with SqlDatabase(self.source, read_only=True).snapshot() as source:
                 self._copy_database(source, inv_tmp, self.INVENTORY_TABLES)
                 self._copy_database(source, cmd_tmp, self.COMMAND_TABLES)
                 checks = self._checks(source, inv_tmp, cmd_tmp)
-            finally:
-                source.close()
             for target, final in ((inv_tmp, inventory), (cmd_tmp, commands)):
-                if final.exists():
-                    final.unlink()
                 os.replace(target, final)
             manifest = {"source": str(self.source), "sourceSha256": source_hash,
                         "inventory": str(inventory), "commands": str(commands),
@@ -60,7 +54,7 @@ class DeviceDatabaseMigration:
 
     def _copy_database(self, source, target, tables):
         """source 为已打开源连接；target 为临时库；tables 为待复制表名。"""
-        with sqlite3.connect(str(target)) as dest:
+        with SqlDatabase(target).session() as dest:
             for table in tables:
                 safe = table.replace("'", "''")
                 schema = source.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
@@ -72,7 +66,6 @@ class DeviceDatabaseMigration:
                 if rows:
                     marks = ",".join("?" for _ in range(columns))
                     dest.executemany("INSERT INTO \"" + safe + "\" VALUES (" + marks + ")", rows)
-            dest.commit()
 
     def restore(self, manifest_path, target_path):
         """manifest_path 为迁移清单；target_path 为恢复旧库路径；按清单哈希验证后原子写入。"""
@@ -84,11 +77,10 @@ class DeviceDatabaseMigration:
         commands = Path(manifest["commands"])
         with tempfile.TemporaryDirectory(dir=target.parent) as temp:
             tmp = Path(temp) / target.name
-            dest = sqlite3.connect(str(tmp))
-            try:
+            with SqlDatabase(tmp).session() as dest:
                 for source_path, tables in ((inventory, self.INVENTORY_TABLES),
                                             (commands, self.COMMAND_TABLES)):
-                    with sqlite3.connect(str(source_path)) as source:
+                    with SqlDatabase(source_path, read_only=True).snapshot() as source:
                         for table in tables:
                             schema = source.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
                             if not schema or not schema[0]:
@@ -101,11 +93,6 @@ class DeviceDatabaseMigration:
                             expected = manifest["checks"][table]["sourceHash"]
                             if self._rows_hash(rows) != expected:
                                 raise ValueError("恢复表校验失败：" + table)
-                dest.commit()
-            finally:
-                dest.close()
-            if target.exists():
-                target.unlink()
             os.replace(tmp, target)
         return {"target": str(target), "verified": True,
                 "sha256": self._file_hash(target), "sourceSha256": manifest.get("sourceSha256")}
@@ -114,7 +101,7 @@ class DeviceDatabaseMigration:
         """source/inventory/commands 为源库和两个临时拆分库；返回逐表校验结果。"""
         result = {}
         for target, tables in ((inventory, self.INVENTORY_TABLES), (commands, self.COMMAND_TABLES)):
-            with sqlite3.connect(str(target)) as db:
+            with SqlDatabase(target, read_only=True).snapshot() as db:
                 for table in tables:
                     source_rows = source.execute("SELECT * FROM \"" + table + "\" ORDER BY rowid").fetchall()
                     target_rows = db.execute("SELECT * FROM \"" + table + "\" ORDER BY rowid").fetchall()
