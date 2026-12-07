@@ -87,25 +87,16 @@ class DeviceStore:
                 db.close()
 
     def list_devices(self, observations=False):
-        """observations 为真时返回原始心跳和租约；默认保留管理端状态响应。"""
+        """observations 为真时附加原始心跳和租约，默认返回管理清单。"""
         with self.lock:
             result = []
             for row in self.db.execute("SELECT * FROM devices ORDER BY name"):
-                item = {key: row[key] for key in ("id", "name", "kind", "platform", "transport", "parentId", "enabled", "lastSeen")}
-                ready = bool(row["publicKey"])
-                supported = DeviceProfile.supports_direct_client(row["kind"], row["transport"])
+                item = {key: row[key] for key in ("id", "name", "kind", "platform", "transport", "parentId", "enabled")}
                 if observations:
+                    item["lastSeen"] = row["lastSeen"]
                     item["leaseUntil"] = row["leaseUntil"]
-                else:
-                    item["online"] = bool(ready and supported and row["enabled"] and
-                                          row["lastSeen"] > 0 and
-                                          time.time() - row["lastSeen"] < self.offline_seconds)
-                item["identityReady"] = ready
-                item["adapterSupported"] = supported
-                if not observations:
-                    item["status"] = ("disabled" if not row["enabled"] else
-                                      "reserved" if not ready else
-                                      "online" if item["online"] else "offline")
+                item["identityReady"] = bool(row["publicKey"])
+                item["adapterSupported"] = DeviceProfile.supports_direct_client(row["kind"], row["transport"])
                 item["capabilities"] = json.loads(row["capabilities"])
                 item["settings"] = json.loads(row["settings"])
                 result.append(item)
