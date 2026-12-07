@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 from modelHub.ModelHubService import ModelHubHandler, ModelHubService
 
@@ -70,6 +71,45 @@ class ModelHubServiceTests(unittest.TestCase):
         status, result = self.request("POST", "/v1/gpu/unload", {"model": "unknown"})
         self.assertEqual(status, 409)
         self.assertFalse(result["ok"])
+
+    def test_service_alias_load_resolves_unique_registered_model(self):
+        """调用方 asr 服务名映射至 asr-whisper；不需要复制后端模型名称表。"""
+        hub = ModelHubHandler.hub
+        model = {"name": "asr-whisper", "service": "asr", "enabled": True,
+                 "healthUrl": "http://127.0.0.1:1/health"}
+        with patch.object(hub.registry, "models", return_value=[model]), \
+                patch.object(hub, "model_status", return_value={"serviceOnline": True, "loaded": False}):
+            status, result = self.request("POST", "/v1/gpu/load", {"model": "asr"})
+            self.assertEqual(status, 200)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["mode"], "lazy")
+
+    def test_ambiguous_service_alias_is_rejected(self):
+        """同一服务有多个启用模型时拒绝猜测；精确模型名仍然有效。"""
+        hub = ModelHubHandler.hub
+        models = [{"name": name, "service": "asr", "enabled": True}
+                  for name in ("asr-whisper", "asr-other")]
+        with patch.object(hub.registry, "models", return_value=models), \
+                patch.object(hub, "model_status") as probe:
+            status, result = self.request("POST", "/v1/gpu/load", {"model": "asr"})
+            self.assertEqual(status, 409)
+            self.assertFalse(result["ok"])
+            probe.assert_not_called()
+            self.assertEqual(hub._model("asr-whisper")["name"], "asr-whisper")
+
+    def test_release_peers_excludes_canonical_target(self):
+        """使用服务别名让位时不能把目标模型自身卸载。"""
+        hub = ModelHubHandler.hub
+        models = [{"name": "tts-breeze", "service": "tts", "enabled": True,
+                   "resourceManaged": True, "healthUrl": "http://127.0.0.1:1/health"},
+                  {"name": "llm-gemma", "service": "llm", "resourceManaged": True}]
+        with patch.object(hub.registry, "models", return_value=models), \
+                patch.object(hub, "unload", return_value={"ok": True}) as unload:
+            status, result = self.request("POST", "/v1/gpu/release-peers", {"target": "tts"})
+            self.assertEqual(status, 200)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["target"], "tts-breeze")
+            unload.assert_called_once_with("llm-gemma")
 
 
 if __name__ == "__main__":

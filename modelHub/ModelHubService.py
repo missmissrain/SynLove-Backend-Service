@@ -80,8 +80,13 @@ class ModelHubService:
             return {"httpStatus": 0, "ok": False, "error": f"{type(error).__name__}: {error}"}
 
     def _model(self, name: str) -> dict[str, Any] | None:
-        """name 为登记模型名；返回对应配置或 None。"""
-        return next((item for item in self.registry.models() if item.get("name") == name), None)
+        """name 为精确模型名或服务名；服务名只在唯一启用模型匹配时解析，歧义拒绝。"""
+        models = self.registry.models()
+        exact = next((item for item in models if item.get("name") == name), None)
+        if exact is not None:
+            return exact
+        matches = [item for item in models if item.get("service") == name and item.get("enabled", True)]
+        return matches[0] if len(matches) == 1 else None
 
     def model_status(self, item: dict[str, Any]) -> dict[str, Any]:
         """item 为模型登记；调用其健康管理接口，区分服务在线与权重已加载。"""
@@ -138,6 +143,8 @@ class ModelHubService:
         item = self._model(name)
         if item is None:
             return {"ok": False, "error": "模型未登记"}
+        if not item.get("enabled", True):
+            return {"ok": False, "error": "模型已禁用"}
         url = item.get("loadUrl")
         if url:
             with self.operation_lock:
@@ -158,6 +165,7 @@ class ModelHubService:
         if item is None or not item.get("enabled", True) or not item.get("healthUrl"):
             return {"ok": False, "target": target, "error": "目标模型未登记或没有运行接口",
                     "released": []}
+        target = str(item["name"])
         records = []
         for item in sorted(self.registry.models(), key=lambda value: int(value.get("releasePriority", 100))):
             if item.get("name") == target or not item.get("enabled", True) or not item.get(
