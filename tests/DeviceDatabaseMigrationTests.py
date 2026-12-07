@@ -4,6 +4,7 @@
 """
 
 import json
+import hashlib
 import sqlite3
 import tempfile
 import unittest
@@ -76,6 +77,9 @@ class DeviceDatabaseMigrationTests(unittest.TestCase):
             db.close()
             split = root / "split"
             migration = DeviceDatabaseMigration(source, split).migrate()
+            check = migration["checks"]["commands"]
+            legacy = json.dumps([["c1", "d1", "{}", "queued", None, 1.0]], separators=(",", ":"))
+            self.assertEqual(check["sourceHash"], hashlib.sha256(legacy.encode("utf-8")).hexdigest())
             restored = root / "restored.sqlite"
             result = DeviceDatabaseMigration(source, split).restore(split / "device-database-migration.json", restored)
             self.assertTrue(result["verified"])
@@ -83,6 +87,18 @@ class DeviceDatabaseMigrationTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM devices").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM commands").fetchone()[0], 1)
             db.close()
+            manifest = split / "device-database-migration.json"
+            overwriter = DeviceDatabaseMigration(source, split, overwrite=True)
+            with self.assertRaisesRegex(ValueError, "恢复目标不能覆盖"):
+                overwriter.restore(manifest, source)
+            before = restored.read_bytes()
+            db = sqlite3.connect(split / "devices-commands.sqlite")
+            db.execute("UPDATE commands SET state='failed'")
+            db.commit()
+            db.close()
+            with self.assertRaisesRegex(ValueError, "恢复表校验失败"):
+                overwriter.restore(manifest, restored)
+            self.assertEqual(restored.read_bytes(), before)
 
 
 if __name__ == "__main__":
