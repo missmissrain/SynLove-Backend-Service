@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from itertools import zip_longest
 from fleetService.CapabilityTable import CapabilityTable
 from fleetService.DeviceProfile import DeviceProfile
 from terminalConnection.privacy.TransientResults import TransientResults
@@ -49,7 +50,11 @@ class DeviceStore:
             if name not in {row[1] for row in self.db.execute("PRAGMA table_info(" + table + ")")}:
                 self.db.execute("ALTER TABLE " + table + " ADD COLUMN " + name + " " + definition)
         self.db.commit()
-        self._prepare_command_store()
+        try:
+            self._prepare_command_store()
+        except BaseException:
+            self.close()
+            raise
         # 心跳高频读取未完成队列，避免随着历史文件分块增长而扫描整张表。
         self.command_db.executescript("""
         CREATE INDEX IF NOT EXISTS commandDeviceStateCreated ON commands(deviceId,state,created);
@@ -57,28 +62,29 @@ class DeviceStore:
         self.db.executescript("CREATE INDEX IF NOT EXISTS nonceExpires ON nonces(expires); CREATE INDEX IF NOT EXISTS messageDelivered ON messages(delivered);")
 
     def _prepare_command_store(self):
-        """无参数；创建独立指令库并幂等迁移旧库 commands 表，校验行数后删除旧副本。"""
+        """无参数。分批复制旧指令，逐条核对后才删除原表，允许中断后重试。"""
         self.command_db.execute("CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,state TEXT,result TEXT,created REAL,owner TEXT)")
-        legacy = self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='commands'").fetchone()
-        if not legacy:
-            return
-        source = self.db.execute("SELECT * FROM commands ORDER BY rowid").fetchall()
-        target_count = self.command_db.execute("SELECT COUNT(*) FROM commands").fetchone()[0]
-        if target_count == 0 and source:
-            columns = [row[1] for row in self.db.execute("PRAGMA table_info(commands)")]
-            if "owner" not in columns:
-                columns.append("owner")
-            marks = ",".join("?" for _ in columns)
-            for row in source:
-                values = [row[key] for key in row.keys()]
-                if "owner" not in row.keys():
-                    values.append(None)
-                self.command_db.execute("INSERT INTO commands(" + ",".join(columns) + ") VALUES(" + marks + ")", values)
-            target_count = self.command_db.execute("SELECT COUNT(*) FROM commands").fetchone()[0]
-        if target_count != len(source):
-            raise RuntimeError("commands 拆分校验失败，行数不一致")
-        self.db.execute("DROP TABLE commands")
-        self.db.commit()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(commands)")}
+            if not columns:
+                return
+            fields = "id,deviceId,body,state,result,created"
+            known = set(fields.split(","))
+            if columns not in (known, known | {"owner"}):
+                raise RuntimeError("commands 旧表字段不符合迁移约定")
+            owner = "owner" if "owner" in columns else "NULL"
+            select = f"SELECT {fields},{owner} FROM commands ORDER BY id"
+            target_select = f"SELECT {fields},owner FROM commands ORDER BY id"
+            with self.command_db:
+                self.command_db.execute("BEGIN IMMEDIATE")
+                self.command_db.executemany(
+                    f"INSERT INTO commands({fields},owner) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                    self.db.execute(select))
+                for source, target in zip_longest(self.db.execute(select), self.command_db.execute(target_select)):
+                    if source is None or target is None or tuple(source) != tuple(target):
+                        raise RuntimeError("commands 拆分校验失败，记录不一致")
+            self.db.execute("DROP TABLE commands")
 
     def close(self):
         """无参数；关闭清单库和独立指令库连接，释放文件锁。"""
