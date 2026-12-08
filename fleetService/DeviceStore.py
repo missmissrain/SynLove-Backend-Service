@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 import secrets
-import sqlite3
+from kernel.storage.SqlDatabase import SqlDatabase
 import threading
 import time
 import uuid
@@ -24,12 +24,13 @@ class DeviceStore:
     def __init__(self, path, offline_seconds=60):
         """path为实例数据库；事务锁只用于短SQL，不持有网络连接或执行命令。"""
         self.path = Path(path).resolve()
-        self.db = sqlite3.connect(str(self.path), check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
+        self.database = SqlDatabase(self.path, timeout=5, row_factory=SqlDatabase.NAMED_ROW)
+        self.db = self.database.connect()
         self.command_path = self.path.with_name(self.path.stem + "-commands.sqlite")
-        self.command_db = sqlite3.connect(str(self.command_path), check_same_thread=False,
-                                          isolation_level=None)
-        self.command_db.row_factory = sqlite3.Row
+        self.command_database = SqlDatabase(self.command_path, timeout=5,
+                                              row_factory=SqlDatabase.NAMED_ROW,
+                                              isolation_level=None)
+        self.command_db = self.command_database.connect()
         self.lock = threading.RLock()
         self.offline_seconds = offline_seconds
         self.transient = TransientResults()
