@@ -174,6 +174,15 @@ class DeviceStore:
                 raise ValueError("设备未登记或已停用")
             return dict(row)
 
+    def get_device_identity(self, ident):
+        """ident为终端ID；返回终端服务持有的签名公钥与启用状态，不返回在线结论。"""
+        with self.lock:
+            row = self.db.execute("SELECT publicKey,enabled FROM devices WHERE id=?", (ident,)).fetchone()
+            if not row:
+                raise ValueError("设备不存在")
+            return {"id": ident, "publicKey": row["publicKey"] or "", "enabled": bool(row["enabled"]),
+                    "identityReady": bool(row["publicKey"])}
+
     def receive_heartbeat(self, ident, body, nonce):
         """ident/body/nonce为已验签心跳；持久收件后确认ID，重复指令由终端日志阻止重执行。"""
         now = time.time()

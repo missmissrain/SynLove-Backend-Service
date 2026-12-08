@@ -42,6 +42,9 @@ class TerminalAdminHandler(BaseHTTPRequestHandler):
                 result={"ok":True,**manager.registry.observations()}
             elif self.path=="/v1/deviceTypes" and method=="GET":
                 result={"ok":True,**DeviceProfile.describe_types()}
+            elif self.path.startswith("/v1/device-identity/") and method=="GET":
+                ident=self.path.rsplit("/",1)[-1]
+                result={"ok":True,"device":manager.store.get_device_identity(ident)}
             elif self.path=="/v1/health" and method=="GET":
                 result={"ok":True,"protocol":"synlove-terminal-v1","pid":os.getpid(),
                         "relayConnected":self.server.node.connected,
