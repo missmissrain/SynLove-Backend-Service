@@ -63,6 +63,18 @@ class ModelHubServiceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("models", snapshot)
 
+    def test_readiness_is_a_modelhub_http_query(self):
+        """无参数；控制台可通过 ModelHub HTTP 查询模型服务就绪状态。"""
+        hub = ModelHubHandler.hub
+        model = {"name": "tts-breeze", "service": "tts", "enabled": True,
+                 "weightPaths": ["missing.bin"], "healthUrl": "http://127.0.0.1:1/health"}
+        with patch.object(hub.registry, "inventory", return_value=[model]), \
+                patch.object(hub, "model_status", return_value={"serviceOnline": True, "loaded": True}):
+            status, value = self.request("GET", "/v1/readiness?service=tts")
+        self.assertEqual(status, 200)
+        self.assertTrue(value["ok"])
+        self.assertEqual(value["modelService"], "tts")
+
     def test_unknown_model_is_rejected_without_loading(self):
         """未登记模型的加载与卸载都返回冲突，不产生模型副作用。"""
         status, result = self.request("POST", "/v1/gpu/load", {"model": "unknown"})

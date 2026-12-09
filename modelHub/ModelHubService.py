@@ -125,6 +125,21 @@ class ModelHubService:
             "models": models,
         }
 
+    def readiness(self, service: str) -> dict[str, Any]:
+        """service 为模型服务名；返回该服务是否具备可调用的已登记模型。"""
+        name = str(service or "").strip()
+        models = [item for item in self.registry.inventory()
+                  if item.get("service") == name and item.get("enabled", True)]
+        if not models:
+            return {"ok": False, "service": "modelhub", "protocol": 1,
+                    "modelService": name, "available": False, "reason": "模型未登记"}
+        states = [self.model_status(item) for item in models]
+        available = any(bool(state.get("serviceOnline")) and
+                        (bool(state.get("loaded")) or bool(state.get("weightsReady")) or
+                         not bool(state.get("weightPaths"))) for state in states)
+        return {"ok": available, "service": "modelhub", "protocol": 1,
+                "modelService": name, "available": available, "models": states}
+
     def unload(self, name: str) -> dict[str, Any]:
         """name 为模型登记名；只调用原服务管理接口，不终止未知进程。"""
         item = self._model(name)
@@ -213,6 +228,9 @@ class ModelHubHandler(BaseHTTPRequestHandler):
             return self._reply(200, {"ok": True, "models": self.hub.status()["models"]})
         if route in {"/v1/gpu/status", "/status"}:
             return self._reply(200, self.hub.status())
+        if route == "/v1/readiness":
+            service = self.path.split("service=", 1)[1].split("&", 1)[0] if "service=" in self.path else ""
+            return self._reply(200, self.hub.readiness(service))
         return self._reply(404, {"ok": False, "error": "route not found"})
 
     def do_POST(self) -> None:
