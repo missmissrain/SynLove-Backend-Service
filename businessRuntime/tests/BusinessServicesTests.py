@@ -42,6 +42,10 @@ class BusinessServicesTests(unittest.TestCase):
         cfg = {"version": 1, "services": {
             "facts": {"baseURL": "http://127.0.0.1:%d/v1" % self.facts.server.server_port,
                       "management": "external", "timeoutSeconds": 15}}}
+        path = root / "serviceConfig.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.env = patch.dict(os.environ, {"SYNLOVE_SERVICE_CONFIG": str(path)})
+        self.env.start()
         self.notifications = NotificationClient(config=cfg["services"]["facts"])
         self.gateway = GatewayService(root, port=0, notification_config={})
         self.gateway.gateway.relay.notifications = self.notifications
@@ -49,10 +53,7 @@ class BusinessServicesTests(unittest.TestCase):
         cfg["services"]["channels"] = {
             "baseURL": "http://127.0.0.1:%d/v1" % self.gateway.server.server_port,
             "management": "external", "timeoutSeconds": 15}
-        path = root / "serviceConfig.json"
         path.write_text(json.dumps(cfg), encoding="utf-8")
-        self.env = patch.dict(os.environ, {"SYNLOVE_SERVICE_CONFIG": str(path)})
-        self.env.start()
 
     def start_service(self, service):
         """service为本测试HTTP宿主；等待其绑定随机端口。"""
