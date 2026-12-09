@@ -37,7 +37,7 @@ export function make_chat_handler(cfg: worker_config, log: logger): capability_h
     const messages = Array.isArray(input.messages) ? input.messages : [];
     if (!messages.length) return { error: 'empty_messages: 没有可发送的消息' };
 
-    const base = trim_slash(cfg.baseUrl || 'http://127.0.0.1:8080/v1');
+    const base = required_base_url(cfg, 'chat');
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (ctx.traceparent) headers.traceparent = ctx.traceparent;
     const key = cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : undefined;
@@ -163,7 +163,7 @@ export function make_tts_handler(cfg: worker_config, log: logger): capability_ha
     const format = String(input.format || cfg.format || (cfg.mode === 'breeze' ? 'wav' : 'mp3'));
     const voice = String(input.voice || cfg.voice || 'default');
 
-    const base = trim_slash(cfg.baseUrl || 'http://127.0.0.1:7862');
+    const base = required_base_url(cfg, 'tts');
     const timeout = Math.max(5000, cfg.timeoutMs ?? 180000);
     const openai_mode = ['openai', 'openai-speech', 'breeze', 'tts'].includes(cfg.mode);
 
@@ -247,7 +247,7 @@ export function make_asr_handler(cfg: worker_config, log: logger): capability_ha
     const upload = ctx.uploads[0];
     if (!upload || !upload.data.length) return { error: 'no_audio: 没有收到音频' };
     const input = ctx.input || {};
-    const base = trim_slash(cfg.baseUrl || 'http://127.0.0.1:8081');
+    const base = required_base_url(cfg, 'asr');
     const timeout = Math.max(10000, cfg.timeoutMs ?? 300000);
     const openai_mode = ['openai', 'openai-whisper', 'whisper', 'asr'].includes(cfg.mode);
 
@@ -351,6 +351,13 @@ function build_handler(name: string, worker: worker_config, log: logger): capabi
 /** 去掉 URL 末尾的斜杠。参数 url：原地址。 */
 function trim_slash(url: string): string {
   return url.replace(/\/+$/, '');
+}
+
+/** 要求模型 worker 使用 ServiceCatalog 投影的显式地址，禁止节点维护第二份默认端点。 */
+function required_base_url(cfg: worker_config, capability: string): string {
+  const value = cfg.baseUrl?.trim();
+  if (!value) throw new Error(`${capability} worker.baseUrl 未登记`);
+  return trim_slash(value);
 }
 
 /** 按格式给 MIME。参数 format：mp3 / wav / ogg / opus / pcm。 */
