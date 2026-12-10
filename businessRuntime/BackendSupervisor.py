@@ -6,13 +6,14 @@ import json
 import os
 import shutil
 import signal
-import subprocess
 import sys
 import threading
 import time
 import concurrent.futures
 from pathlib import Path
 from kernel.process.ServiceLease import ServiceLease
+from kernel.process.ProcessManager import ProcessManager
+from kernel.process.ProcessSpec import ProcessSpec
 from kernel.registry.ServiceCatalog import ServiceCatalog
 
 
@@ -27,7 +28,7 @@ class BackendSupervisor:
         self.rsshub = Path(rsshub_entry).resolve() if rsshub_entry else None
         self.closed = threading.Event()
         self.children = {}
-        self.logs = []
+        self.processes = ProcessManager(self.root, log_dir=self.root / "runtime")
         self.env = {**os.environ, "SYNLOVE_SERVICE_CONFIG": str(self.registry.path.resolve()),
                     "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                     # RSSHub 生产构建运行时必须 NODE_ENV=production，否则走 dev 注册表崩溃
@@ -65,7 +66,6 @@ class BackendSupervisor:
         if (runtime / "migrationInProgress.json").exists():
             raise RuntimeError("数据导入未完成，拒绝启动调度")
         lease = ServiceLease(runtime / "supervisor.lock").acquire()
-        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
         try:
             jobs = self.commands()
             failures = {name: 0 for name in jobs}
@@ -83,10 +83,9 @@ class BackendSupervisor:
                             raise RuntimeError(name + "持续退出，检查该服务日志后重启")
                     if time.monotonic() < due[name]:
                         continue
-                    out = (runtime / (name + ".log")).open("ab")
-                    self.logs.append(out)
-                    self.children[name] = subprocess.Popen(command, cwd=str(cwd), env=self.env,
-                                                           stdout=out, stderr=out, **options)
+                    self.children[name] = self.processes.spawn(ProcessSpec(
+                        name, command, cwd=cwd, env=self.env,
+                        log_path=runtime / (name + ".log")))
                 self.closed.wait(1)
             return 0
         finally:
@@ -106,25 +105,8 @@ class BackendSupervisor:
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
                 list(pool.map(stop_service, ("reminders", "digest", "video", "crawler")))
-            for child in self.children.values():
-                if child.poll() is None:
-                    try:
-                        child.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        if os.name == "nt":
-                            subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)],
-                                           timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                           creationflags=subprocess.CREATE_NO_WINDOW)
-                        else:
-                            child.terminate()
-            for child in self.children.values():
-                try:
-                    child.wait(timeout=20)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait(timeout=10)
-            for out in self.logs:
-                out.close()
+            for name in list(self.children):
+                self.processes.stop(name, timeout=10, tree=True)
             lease.close()
 
 
