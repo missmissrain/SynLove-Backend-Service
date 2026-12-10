@@ -6,8 +6,8 @@ timeoutSeconds默认180秒；不支持的接口和多模态模型不匹配时明
 """
 import json
 import os
-import urllib.request
 from pathlib import Path
+from kernel.transport.BinaryHttpClient import BinaryHttpClient
 
 
 class CloudFallback:
@@ -61,8 +61,13 @@ class CloudFallback:
         for name in ("cache_prompt", "n_predict", "mirostat", "grammar"):
             payload.pop(name, None)
         payload.setdefault("enable_thinking", False)
-        request = urllib.request.Request(
-            base.rstrip("/") + "/chat/completions",
-            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-        return urllib.request.urlopen(request, timeout=min(600, max(5, float(cfg.get("timeoutSeconds", 180)))))
+        return BinaryHttpClient(
+            base.rstrip("/"),
+            timeout=min(600, max(5, float(cfg.get("timeoutSeconds", 180)))),
+            headers={"Authorization": "Bearer " + key},
+            proxy=False, redirect=False,
+        ).open_response(
+            "/chat/completions",
+            body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            content_type="application/json",
+        )
