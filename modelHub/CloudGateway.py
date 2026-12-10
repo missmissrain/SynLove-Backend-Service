@@ -7,15 +7,14 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import os
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from .UsageMeter import UsageMeter
+from kernel.transport.BinaryHttpClient import BinaryHttpClient
 
 
 class CloudGateway:
@@ -120,8 +119,6 @@ class CloudGateway:
         for header, value in (provider.get("headers") or {}).items():
             headers[str(header)] = str(value)
 
-        parts = urlsplit(url)
-        connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         started = time.time()
         status = 502
         error = ""
@@ -129,30 +126,31 @@ class CloudGateway:
         prompt_tokens = 0
         completion_tokens = 0
         try:
-            connection = connection_class(parts.netloc, timeout=self.timeout)
-            path = parts.path + ("?" + parts.query if parts.query else "")
-            connection.request(handler.command, path, body=body if body else None, headers=headers)
-            response = connection.getresponse()
-            status = response.status
-            content_type = response.getheader("Content-Type") or "application/json"
-            stream = "text/event-stream" in content_type
-            handler.send_response(status)
-            handler.send_header("Content-Type", content_type)
-            if stream:
-                handler.send_header("Cache-Control", "no-cache")
-                handler.end_headers()
-                while True:
-                    chunk = response.read(4096)
-                    if not chunk:
-                        break
-                    handler.wfile.write(chunk)
-                    handler.wfile.flush()
-                raw = b""
-            else:
-                raw = response.read()
-                handler.send_header("Content-Length", str(len(raw)))
-                handler.end_headers()
-                handler.wfile.write(raw)
+            response = BinaryHttpClient("", timeout=self.timeout, headers=headers,
+                                        proxy=False, redirect=False).open_response(
+                                            url, body=body if body else None,
+                                            headers=headers, method=handler.command)
+            with response:
+                status = response.status
+                content_type = response.headers.get("Content-Type") or "application/json"
+                stream = "text/event-stream" in content_type
+                handler.send_response(status)
+                handler.send_header("Content-Type", content_type)
+                if stream:
+                    handler.send_header("Cache-Control", "no-cache")
+                    handler.end_headers()
+                    while True:
+                        chunk = response.read1(4096)
+                        if not chunk:
+                            break
+                        handler.wfile.write(chunk)
+                        handler.wfile.flush()
+                    raw = b""
+                else:
+                    raw = response.read()
+                    handler.send_header("Content-Length", str(len(raw)))
+                    handler.end_headers()
+                    handler.wfile.write(raw)
             if raw and "json" in content_type:
                 try:
                     payload = json.loads(raw)
@@ -161,7 +159,6 @@ class CloudGateway:
                     completion_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
                 except ValueError:
                     pass
-            connection.close()
         except Exception as exc:  # noqa: BLE001 - 代理失败要落台账而不是中断服务
             error = "%s: %s" % (type(exc).__name__, str(exc))
             status = status if status != 502 else 502
