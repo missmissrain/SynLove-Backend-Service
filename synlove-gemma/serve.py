@@ -24,10 +24,10 @@ import argparse
 import os
 import shutil
 import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
+from kernel.process.ProcessLaunch import run_hidden
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -60,7 +60,7 @@ def find_binary(explicit):
 def free_vram_mb():
     """读一次空闲显存（MB）；没有 nvidia-smi 时返回 None。"""
     try:
-        output = subprocess.run(
+        output = run_hidden(
             ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
         used, total = [int(item.strip()) for item in output.stdout.strip().splitlines()[0].split(",")]
