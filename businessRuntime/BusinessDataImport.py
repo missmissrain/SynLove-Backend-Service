@@ -4,9 +4,9 @@ import argparse
 import hashlib
 import json
 import shutil
-import sqlite3
 from pathlib import Path
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
+from kernel.storage.SqlDatabase import SqlDatabase
 from kernel.process.ServiceLease import ServiceLease
 
 
@@ -48,7 +48,7 @@ class BusinessDataImport:
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 raise ValueError("迁移文件校验失败")
             if path.suffix in (".sqlite", ".db"):
-                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                with SqlDatabase(path, read_only=True).snapshot() as db:
                     if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                         raise ValueError("数据库损坏")
                 if (self.root / name).exists():
