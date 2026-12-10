@@ -386,6 +386,25 @@ class DeviceStore:
             value=json.loads(row["result"]) if row["result"] else None
             return {"id":key,"state":row["state"],"result":self.transient.read_result(key,value)}
 
+    def pending_messages(self, limit=20):
+        """limit 为最多读取的通知数；返回设备管理器可投递的未消费消息快照。"""
+        count = max(1, min(int(limit), 100))
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT m.id,m.deviceId,m.body,d.name,d.enabled,d.settings "
+                "FROM messages m LEFT JOIN devices d ON d.id=m.deviceId "
+                "WHERE m.delivered=0 ORDER BY m.id LIMIT ?", (count,)).fetchall()
+            return [dict(row) for row in rows]
+
+    def mark_message_delivered(self, message_id):
+        """message_id 为消息稳定ID；原子标记已消费并返回是否首次更新。"""
+        if not isinstance(message_id, str) or not message_id:
+            raise ValueError("消息ID无效")
+        with self.lock, self.db:
+            cursor = self.db.execute("UPDATE messages SET delivered=1 WHERE id=? AND delivered=0",
+                                     (message_id,))
+            return cursor.rowcount == 1
+
     def instance_state(self, ident):
         """ident为设备ID；仅供认证管理员读取当前启动实例，便于受控升级后交接租约。"""
         with self.lock:
