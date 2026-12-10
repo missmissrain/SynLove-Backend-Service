@@ -21,9 +21,8 @@ import json
 import os
 import sys
 import time
-import urllib.error
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from kernel.transport.BinaryHttpClient import BinaryHttpClient
 
 MAX_BODY = 32 * 1024 * 1024  # 请求体上限：32MB，足够容纳多张 base64 图片
 
@@ -123,17 +122,15 @@ class ProxyHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass  # 非 JSON 请求原样转发，让上游报错
 
-        req = urllib.request.Request(self.upstream + self.path, data=body, method=method)
+        headers = {}
         for header in ("Content-Type", "Authorization", "Accept"):
             if self.headers.get(header):
-                req.add_header(header, self.headers[header])
+                headers[header] = self.headers[header]
         try:
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            upstream_resp = opener.open(req, timeout=1800)
-        except urllib.error.HTTPError as err:
-            self._reply_json(err.code, {"error": {"message": f"upstream {err.code}",
-                                                  "type": "proxy_error"}})
-            return
+            upstream_resp = BinaryHttpClient(self.upstream, timeout=1800,
+                                             proxy=False, redirect=False).open_response(
+                                                 self.path, body=body, headers=headers,
+                                                 method=method, accept_errors=True)
         except Exception:
             self._reply_json(502, {"error": {"message": "upstream unreachable",
                                              "type": "proxy_error"}})
