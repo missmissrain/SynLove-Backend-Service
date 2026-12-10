@@ -5,14 +5,11 @@ port为回环上游端口、coordinator为共享协调器、need_mb为冷加载�
 模型子进程退出释放显存，正在推理时不会被空闲定时器和让位接口终止。
 """
 import contextlib
-import json
-import os
-import subprocess
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
+from kernel.process.ProcessLaunch import spawn_hidden
+from kernel.transport.HttpJson import JsonHttpClient
 
 
 class LlmRuntime:
@@ -30,7 +27,8 @@ class LlmRuntime:
         self.process = None
         self.busy = False
         self.last_active = time.monotonic()
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.http = JsonHttpClient(base="", timeout=2, limit=64 * 1024,
+                                   proxy=False, redirect=False)
         self.stopped = threading.Event()
         threading.Thread(target=self.idle_watchdog, daemon=True).start()
 
@@ -60,20 +58,18 @@ class LlmRuntime:
         self.coordinator.ensure_memory(self.need_mb)
         self.log.parent.mkdir(parents=True, exist_ok=True)
         with self.log.open("a", encoding="utf-8") as log:
-            self.process = subprocess.Popen(
-                self.command, cwd=self.cwd, stdout=log, stderr=log,
-                creationflags=0x08000000 if os.name == "nt" else 0,
-                stdin=subprocess.DEVNULL)
+            self.process = spawn_hidden(self.command, cwd=self.cwd, stdout=log, stderr=log)
         deadline = time.monotonic() + 300
         try:
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     raise RuntimeError("LLM子进程加载失败，检查服务端模型日志")
                 try:
-                    with self.opener.open(f"http://127.0.0.1:{self.port}/health", timeout=2) as response:
-                        if json.loads(response.read()).get("status") == "ok":
-                            return
-                except (OSError, ValueError):
+                    health = self.http.request_json("GET", f"http://127.0.0.1:{self.port}/health",
+                                                    timeout=2, limit=64 * 1024)
+                    if health.get("status") == "ok":
+                        return
+                except (OSError, ValueError, RuntimeError):
                     pass
                 time.sleep(0.25)
             raise TimeoutError("LLM模型300秒内未就绪")
@@ -87,7 +83,7 @@ class LlmRuntime:
             self.process.terminate()
             try:
                 self.process.wait(timeout=20)
-            except subprocess.TimeoutExpired:
+            except Exception:
                 self.process.kill()
                 self.process.wait(timeout=10)
         self.process = None
