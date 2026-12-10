@@ -21,9 +21,10 @@ from fleetService.AudioRouteClient import AudioRouteClient
 class TerminalManager:
     """管理设备注册与结果交接，不创建微信或QQ消息消费者。"""
 
-    def __init__(self, config):
-        """config为服务器私有配置；创建终端库及服务器签名身份，不读取其他设备私钥。"""
+    def __init__(self, config, notification_publisher=None):
+        """config为服务器私有配置；notification_publisher为Channels持久入队函数。"""
         self.config = config
+        self.notification_publisher = notification_publisher
         self.root = Path(config["runtimeDir"])
         self.root.mkdir(parents=True,exist_ok=True)
         self.identity = DeviceIdentity(config["keyPath"])
@@ -49,6 +50,11 @@ class TerminalManager:
                 or not isinstance(text, str) or not 1 <= len(text.strip()) <= 160
                 or type(expires) not in (int, float) or not time.time() < expires <= time.time() + 180):
             raise ValueError("主动文字格式或时效无效")
+        if self.notification_publisher is not None:
+            result = self.notification_publisher(text.strip(), "screenInitiative:" + ident)
+            if not isinstance(result, dict) or not result.get("id"):
+                raise RuntimeError("Channels 未确认主动通知已入队")
+            return {"ok": True, "queued": True, "channel": "qq", "id": result["id"]}
         target, path = self.config.get("notificationTarget"), self.config.get("notificationInbox")
         if not target or not path:
             raise ValueError("主人QQ收件通道未配置")
@@ -129,11 +135,6 @@ class TerminalManager:
                     or not json.loads(device["settings"]).get(source, False)):
                 self.store.mark_message_delivered(row["id"])
                 continue
-            # 即使尚未配置收件人，也须保留已启用来源，等待目标恢复后再投递。
-            if not target or not inbox_path:
-                continue
-            inbox = Path(inbox_path)
-            inbox.mkdir(parents=True, exist_ok=True)
             key = hashlib.sha256(("terminal:" + row["id"]).encode()).hexdigest()
             body = NoticeText.clean_text(event.get("text", ""))
             if not body:
@@ -141,6 +142,21 @@ class TerminalManager:
                 continue
             text = "%s · %s\n%s\n%s" % (
                 device["name"], source, event.get("title", "任务完成"), body)
+            if self.notification_publisher is not None:
+                try:
+                    result = self.notification_publisher(text[:28000], "terminal:" + row["id"])
+                except Exception:
+                    # Channels 尚未确认持久入队，保留消息等待下一轮重试。
+                    continue
+                if not isinstance(result, dict) or not result.get("id"):
+                    continue
+                self.store.mark_message_delivered(row["id"])
+                continue
+            # 即使尚未配置收件人，也须保留已启用来源，等待目标恢复后再投递。
+            if not target or not inbox_path:
+                continue
+            inbox = Path(inbox_path)
+            inbox.mkdir(parents=True, exist_ok=True)
             item = {"id": key, "text": text[:28000], "target": {"userOpenid": target}}
             final = inbox / (key + ".json")
             temp = final.with_suffix(".tmp")
