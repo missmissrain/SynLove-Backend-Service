@@ -10,11 +10,11 @@ import re
 import shutil
 import threading
 import time
-import urllib.request
 import io
 import wave
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from kernel.transport.HttpJson import JsonHttpClient
 
 
 class VoiceMailbox:
@@ -27,6 +27,7 @@ class VoiceMailbox:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.gateway = gateway
+        self.http = JsonHttpClient(base=gateway, timeout=60, limit=12 * 1024 * 1024)
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="SynLoveVoice")
         self.call = call or self._call_gateway
@@ -126,11 +127,9 @@ class VoiceMailbox:
 
     def _prewarm(self, device):
         """device 为已验签终端；请求网关预载流式 ASR 并在就绪后播提示音。"""
-        request = urllib.request.Request(self.gateway + "/v1/voice/prewarm", data=b"",
-            method="POST", headers={"X-Device-Id": device})
-        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with client.open(request, timeout=60) as res:
-            return json.loads(res.read(4096))
+        raw = self.http.request_bytes("POST", "/v1/voice/prewarm", b"", timeout=60,
+                                      limit=4096, headers={"X-Device-Id": device})
+        return json.loads(raw)
 
     def _process_job(self, folder, raw):
         """folder/raw为已校验录音；只执行一次，进程中断后保留失败而非重放主人格操作。"""
@@ -182,16 +181,13 @@ class VoiceMailbox:
 
     def _call_gateway(self, raw, device, ident, follow, wake=False):
         """raw为WAV；device/ident标识真实设备与幂等任务；follow由播报回执决定，wake由KWS决定。"""
-        request = urllib.request.Request(self.gateway + "/v1/voice/turn", data=raw,
-            headers={"Content-Type": "audio/wav", "X-Device-Id": device,
-                     "X-Session-Id": ident, "X-Follow-Up": "1" if follow else "0",
-                     "X-Wake-Hit": "1" if wake else "0"})
-        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with client.open(request, timeout=240) as res:
-            raw = res.read(12 * 1024 * 1024 + 1)
-        if len(raw) > 12 * 1024 * 1024:
-            raise ValueError("语音网关响应过大")
-        return json.loads(raw)
+        response = self.http.request_bytes(
+            "POST", "/v1/voice/turn", raw, timeout=240,
+            limit=12 * 1024 * 1024, headers={
+                "Content-Type": "audio/wav", "X-Device-Id": device,
+                "X-Session-Id": ident, "X-Follow-Up": "1" if follow else "0",
+                "X-Wake-Hit": "1" if wake else "0"})
+        return json.loads(response)
 
     def _save_job(self, folder, job):
         """folder/job为私有任务目录与元数据；原子落盘，音频不进入日志。"""
