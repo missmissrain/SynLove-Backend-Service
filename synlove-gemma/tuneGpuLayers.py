@@ -28,11 +28,12 @@ import argparse
 import json
 import os
 import shutil
-import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+from kernel.process.ProcessLaunch import run_hidden
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -58,7 +59,7 @@ def find_binary(explicit):
 def read_vram():
     """读一次 (已用, 总量) MB；读不到返回 (None, None)。"""
     try:
-        output = subprocess.run(
+        output = run_hidden(
             ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
         used, total = [int(item.strip()) for item in output.stdout.strip().splitlines()[0].split(",")]
@@ -112,7 +113,7 @@ def run_bench(binary, model, ngl, gen, repeats):
     model_path = Path(model)
     cmd = [binary, "-m", model_path.name, "-ngl", str(ngl), "-p", "0", "-n", str(gen),
            "-r", str(repeats), "--output", "json"]
-    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+    result = run_hidden(cmd, capture_output=True, text=True, encoding="utf-8",
                             errors="replace", cwd=str(model_path.parent))
     if result.returncode != 0:
         tail = (result.stderr or result.stdout or "").strip().splitlines()

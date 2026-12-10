@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+
+from kernel.process.ProcessLaunch import run_hidden
 
 
 ROOT = Path(__file__).resolve().parent
@@ -38,7 +39,7 @@ def download_part(url: str, part_path: Path, start: int, end: int, lock: threadi
         return
     for attempt in range(1, 5):
         try:
-            completed = subprocess.run(
+            completed = run_hidden(
                 [
                     "curl.exe",
                     "-L",
