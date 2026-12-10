@@ -9,7 +9,6 @@ import contextlib
 import hashlib
 import json
 import os
-import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +16,7 @@ from pathlib import Path
 from .MemoryInspector import MemoryInspector
 from .SchedulerState import SchedulerState
 from .CommitCapacity import CommitCapacity
+from kernel.process.ProcessLaunch import run_hidden
 
 
 class GpuCoordinator:
@@ -181,12 +181,12 @@ class GpuCoordinator:
     def free_memory(self):
         """无参数；读取GPU空闲MiB，探测失败返回None，不通过利用率判定任务空闲。"""
         try:
-            result = subprocess.run(
+            result = run_hidden(
                 ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
                 capture_output=True, text=True, timeout=5,
-                creationflags=0x08000000 if os.name == "nt" else 0)
+            )
             return int(result.stdout.strip().splitlines()[0]) if result.returncode == 0 else None
-        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, IndexError, TimeoutError):
             return None
 
     def release_peers(self):

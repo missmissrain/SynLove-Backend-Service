@@ -78,7 +78,7 @@ class GpuResidencyTests(unittest.TestCase):
         self.coordinator.memory_seconds = 0.01
         with patch.object(self.coordinator, "free_memory", return_value=500), \
              patch.object(self.coordinator, "release_peer", return_value=False), \
-             patch("gpuRuntime.GpuCoordinator.subprocess.Popen") as proc:
+             patch("gpuRuntime.GpuCoordinator.run_hidden") as proc:
             with self.assertRaises(TimeoutError):
                 self.coordinator.ensure_memory(5000)
             proc.assert_not_called()

@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import csv
 import io
-import os
-import subprocess
 from typing import Any
+from kernel.process.ProcessLaunch import run_hidden
 
 
 class GpuInspector:
@@ -23,15 +22,13 @@ class GpuInspector:
 
     def _run(self, query: str) -> str:
         """query 为 nvidia-smi 查询字段；返回 CSV 文本，失败时抛出运行时错误。"""
-        flags = 0x08000000 if os.name == "nt" else 0
-        result = subprocess.run(
+        result = run_hidden(
             ["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=self.query_timeout_seconds,
-            creationflags=flags,
         )
         if result.returncode != 0:
             raise RuntimeError(result.stderr.strip() or "nvidia-smi 查询失败")
