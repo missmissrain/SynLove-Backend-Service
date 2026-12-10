@@ -422,3 +422,66 @@ class DeviceStore:
             self.db.execute("UPDATE devices SET leaseUntil=0,lastSeen=0 WHERE id=? AND bootId=?",
                 (ident,expected_boot))
 
+    def recover_local_commands(self, ident):
+        """ident为服务器本机设备ID；把宿主接管前未完成的指令标记为不可重放。"""
+        value = json.dumps({"ok": False, "unknown": True,
+                            "error": "宿主接管前的请求未重放"}, ensure_ascii=False)
+        with self.lock, self.command_db:
+            self.command_db.execute(
+                "UPDATE commands SET state='done',result=? "
+                "WHERE deviceId=? AND state IN ('running','queued')", (value, ident))
+
+    def refresh_local_device(self, ident, boot, platform, capabilities, lease_seconds=90):
+        """ident/boot为设备身份和启动标识；刷新服务器本机原始心跳观测。"""
+        now = time.time()
+        caps = json.dumps(sorted(set(capabilities)), ensure_ascii=False)
+        with self.lock, self.db:
+            self.get_device(ident)
+            self.db.execute(
+                "UPDATE devices SET lastSeen=?,leaseUntil=?,bootId=?,platform=?,capabilities=? WHERE id=?",
+                (now, now + max(1, int(lease_seconds)), boot, str(platform)[:80], caps, ident))
+
+    def local_command(self, key, boot):
+        """key为本机队列中的指令ID；原子领取排队指令并返回解密后的正文。"""
+        with self.lock, self.command_db:
+            row = self.command_db.execute(
+                "SELECT body,state FROM commands WHERE id=?", (key,)).fetchone()
+            if not row or row["state"] != "queued":
+                return None
+            command = self.transient.read_result("body:" + key, json.loads(row["body"]))
+            self.command_db.execute("UPDATE commands SET state='running',owner=? WHERE id=?",
+                                    (boot, key))
+            return command
+
+    def complete_local_command(self, key, command, value):
+        """key/command/value为本机指令及执行结果；保存结果并原子完成指令。"""
+        with self.lock, self.command_db:
+            if command.get("type") in ("file", "audio", "screen_observe"):
+                value = self.transient.store_result(key, value)
+            self.command_db.execute("UPDATE commands SET state='done',result=? WHERE id=?",
+                                    (json.dumps(value, ensure_ascii=False), key))
+
+    def fail_local_command(self, key, error):
+        """key为本机指令ID；error为异常摘要，记录显式失败结果。"""
+        value = json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False)
+        with self.lock, self.command_database.transaction():
+            self.command_db.execute("UPDATE commands SET state='done',result=? WHERE id=?",
+                                    (value, key))
+
+    def device_settings(self, ident):
+        """ident为设备ID；返回该设备的通知设置快照。"""
+        with self.lock:
+            return json.loads(self.get_device(ident)["settings"])
+
+    def enqueue_message(self, message_id, device_id, body):
+        """message_id/device_id/body为消息稳定ID、设备ID和消息正文；幂等入队。"""
+        with self.lock, self.db:
+            self.db.execute("INSERT OR IGNORE INTO messages(id,deviceId,body) VALUES(?,?,?)",
+                            (message_id, device_id, json.dumps(body, ensure_ascii=False)))
+
+    def release_local_device(self, ident, boot):
+        """ident/boot为本机设备和启动标识；仅释放仍属于当前实例的在线租约。"""
+        with self.lock, self.db:
+            self.db.execute("UPDATE devices SET lastSeen=0,leaseUntil=0 WHERE id=? AND bootId=?",
+                            (ident, boot))
+
