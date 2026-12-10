@@ -10,13 +10,12 @@ import hashlib
 import json
 import os
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from .MemoryInspector import MemoryInspector
 from .SchedulerState import SchedulerState
 from .CommitCapacity import CommitCapacity
 from kernel.process.ProcessLaunch import run_hidden
+from kernel.transport.HttpJson import JsonHttpClient
 
 
 class GpuCoordinator:
@@ -43,7 +42,26 @@ class GpuCoordinator:
             raise ValueError("显存等待期限无效")
         self.path = self.root / "runtime/gpuResidency/model.lock"
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _request_peer(self, url, method="GET", token="", timeout=10):
+        """url/method/token/timeout为登记的同伴管理请求；返回有界 JSON 响应及状态码。"""
+        headers = {"Accept": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        client = JsonHttpClient(base="", timeout=timeout, limit=65536,
+                                proxy=False, redirect=False)
+        status, raw = client.request_response(
+            method, url, b"{}" if method == "POST" else None,
+            timeout=timeout, limit=65536, headers=headers,
+            accept_errors=True)
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ValueError("同伴管理接口返回非 JSON")
+        if not isinstance(value, dict):
+            raise ValueError("同伴管理接口返回格式无效")
+        value["httpStatus"] = status
+        return value
 
     def refresh_config(self):
         """无参数；按修改时间重读资源策略，保温设置可以即时生效，不改变推理参数。"""
@@ -206,27 +224,19 @@ class GpuCoordinator:
             path = str(cfg.get("unloadPath", "/internal/gpu/unload"))
             if not path.startswith("/"):
                 continue
-            headers = {"Content-Type": "application/json"}
             key = self.tokens.get(cfg.get("tokenEnv", ""), "")
-            if key:
-                headers["Authorization"] = "Bearer " + key
-            request = urllib.request.Request(
-                f"http://127.0.0.1:{port}{path}",
-                data=b"{}", headers=headers, method="POST")
             try:
-                with self.opener.open(request, timeout=30) as response:
-                    reply = json.loads(response.read(65536))
-                if reply.get("ok") is not True or reply.get("loaded"):
+                reply = self._request_peer(f"http://127.0.0.1:{port}{path}",
+                                           "POST", key, timeout=30)
+                if reply.get("httpStatus", 0) >= 400 or reply.get("ok") is not True or reply.get("loaded"):
                     raise RuntimeError("后端没有确认权重已释放")
-                check = urllib.request.Request(
-                    f"http://127.0.0.1:{port}/health", headers=headers)
-                with self.opener.open(check, timeout=10) as response:
-                    health = json.loads(response.read(65536))
+                health = self._request_peer(f"http://127.0.0.1:{port}/health",
+                                            "GET", key, timeout=10)
                 if health.get("ok", True) is False or any(
                         health.get(name) for name in ["loaded", "runtimeLoaded", "modelLoaded", "busy"]):
                     raise RuntimeError("卸载后健康检查仍有驻留或执行任务")
                 released.append(cfg["name"])
-            except (OSError, ValueError, RuntimeError, urllib.error.HTTPError) as error:
+            except (OSError, ValueError, RuntimeError) as error:
                 # 连接被拒绝/重置说明该服务根本没在运行，不可能占用显存；
                 # 以前这种情况会被判成「无法确认卸载」，导致执行锁被永久占住。
                 reason = getattr(error, "reason", error)
@@ -257,17 +267,11 @@ class GpuCoordinator:
         port = int(cfg["port"])
         if not 1 <= port <= 65535:
             raise ValueError("显存协调端口无效")
-        headers = {"Content-Type": "application/json"}
         key = self.tokens.get(cfg["tokenEnv"], "")
-        if key:
-            headers["Authorization"] = "Bearer " + key
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/internal/gpu/unload",
-            data=b"{}", headers=headers, method="POST")
         try:
-            with self.opener.open(request, timeout=30) as response:
-                reply = json.loads(response.read(65536))
-                return reply.get("ok") is True
+            reply = self._request_peer(f"http://127.0.0.1:{port}/internal/gpu/unload",
+                                       "POST", key, timeout=30)
+            return reply.get("httpStatus", 0) < 400 and reply.get("ok") is True
         except (OSError, ValueError):
             return False
 
