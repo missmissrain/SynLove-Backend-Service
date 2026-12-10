@@ -13,12 +13,12 @@ import argparse
 import json
 import os
 import socket
-import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
+from kernel.process.ProcessManager import ProcessManager
+from kernel.process.ProcessSpec import ProcessSpec
+from kernel.transport.HttpJson import JsonHttpClient
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -45,13 +45,10 @@ def ensure_service(model, idle_seconds):
     if port_open(PORT):
         return
     LOG.parent.mkdir(parents=True, exist_ok=True)
-    flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
-    with LOG.open("a", encoding="utf-8") as handle:
-        subprocess.Popen(
-            [service_python(), str(SERVICE), "--port", str(PORT), "--model", model,
-             "--idle-seconds", str(idle_seconds)],
-            cwd=str(ROOT), stdout=handle, stderr=handle, creationflags=flags,
-        )
+    ProcessManager(ROOT).spawn(ProcessSpec(
+        "whisper-asr-cli", [service_python(), str(SERVICE), "--port", str(PORT), "--model", model,
+                             "--idle-seconds", str(idle_seconds)],
+        cwd=ROOT, log_path=LOG))
     for _ in range(40):
         time.sleep(0.5)
         if port_open(PORT):
@@ -75,17 +72,12 @@ def main(argv):
     ensure_service(args.model, args.idle_seconds)
 
     payload = json.dumps({"path": path, "language": args.language}, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(f"{BASE}/transcribe", data=payload,
-                                     headers={"Content-Type": "application/json"}, method="POST")
     started = time.time()
     try:
-        with urllib.request.urlopen(request, timeout=1800) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", "replace")
-        print(f"转写失败 HTTP {error.code}: {body[:500]}")
-        return 1
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        data = JsonHttpClient(base=BASE, timeout=1800, limit=2 * 1024 * 1024,
+                              proxy=False, redirect=False).request_json(
+                                  "POST", "/transcribe", json.loads(payload), timeout=1800)
+    except Exception as error:
         print(f"转写失败：{error}（日志 {LOG}）")
         return 1
 

@@ -15,12 +15,12 @@ import argparse
 import json
 import os
 import socket
-import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
+from kernel.process.ProcessManager import ProcessManager
+from kernel.process.ProcessSpec import ProcessSpec
+from kernel.transport.HttpJson import JsonHttpClient
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -61,14 +61,11 @@ def ensure_service(idle_seconds, max_chars):
     if not VENV_PYTHON.is_file():
         raise RuntimeError(f"找不到 breeze venv python：{VENV_PYTHON}")
     LOG.parent.mkdir(parents=True, exist_ok=True)
-    flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
-    with LOG.open("a", encoding="utf-8") as handle:
-        subprocess.Popen(
-            [str(VENV_PYTHON), str(SERVICE), "--port", str(PORT), "--ckpt", CKPT,
-             "--idle-seconds", str(idle_seconds), "--out-dir", str(ROOT / "runtime" / "tts"),
-             "--max-chars", str(max_chars), "--exit-after-request", "1"],
-            cwd=str(BREEZE_REPO), stdout=handle, stderr=handle, creationflags=flags,
-        )
+    ProcessManager(ROOT).spawn(ProcessSpec(
+        "breeze-tts-cli", [str(VENV_PYTHON), str(SERVICE), "--port", str(PORT), "--ckpt", CKPT,
+                            "--idle-seconds", str(idle_seconds), "--out-dir", str(ROOT / "runtime" / "tts"),
+                            "--max-chars", str(max_chars), "--exit-after-request", "1"],
+        cwd=BREEZE_REPO, log_path=LOG))
     for _ in range(60):
         time.sleep(0.5)
         if port_open(PORT):
@@ -79,7 +76,8 @@ def ensure_service(idle_seconds, max_chars):
 def wav_to_mp3(wav_path):
     """wav → mp3（QQ 语音条用 mp3 实测可正常显示）。"""
     mp3_path = str(Path(wav_path).with_suffix(".mp3"))
-    result = subprocess.run(
+    from kernel.process.ProcessLaunch import run_hidden
+    result = run_hidden(
         [FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", wav_path,
          "-codec:a", "libmp3lame", "-b:a", "64k", mp3_path],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -114,17 +112,12 @@ def main(argv):
         "seed": args.seed,
         "maxChars": args.max_chars,
     }, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(f"{BASE}/speak", data=payload,
-                                     headers={"Content-Type": "application/json"}, method="POST")
     started = time.time()
     try:
-        with urllib.request.urlopen(request, timeout=3600) as response:
-            data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", "replace")
-        print(f"合成失败 HTTP {error.code}: {body[:600]}")
-        return 1
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        data = JsonHttpClient(base=BASE, timeout=3600, limit=2 * 1024 * 1024,
+                              proxy=False, redirect=False).request_json(
+                                  "POST", "/speak", json.loads(payload), timeout=3600)
+    except Exception as error:
         print(f"合成失败：{error}（日志 {LOG}）")
         return 1
 
