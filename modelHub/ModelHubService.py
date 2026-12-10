@@ -12,8 +12,6 @@ import json
 import os
 import threading
 import time
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +23,7 @@ from .ModelLease import ModelLease
 from .ModelRegistry import ModelRegistry
 from gpuRuntime.MemoryInspector import MemoryInspector
 from gpuRuntime.SchedulerState import SchedulerState
+from kernel.transport.HttpJson import JsonHttpClient
 
 
 class ModelHubService:
@@ -69,13 +68,18 @@ class ModelHubService:
         token = (os.environ.get(token_env, "") or self.secret_values.get(token_env, "")) if token_env else ""
         if token:
             headers["Authorization"] = "Bearer " + token
-        request = urllib.request.Request(url, headers=headers, data=b"{}" if method == "POST" else None, method=method)
         try:
-            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as response:
-                raw = response.read(1024 * 1024)
-                return {"httpStatus": response.status, **json.loads(raw.decode("utf-8"))}
-        except urllib.error.HTTPError as error:
-            return {"httpStatus": error.code, "ok": False, "error": error.read(4096).decode("utf-8", "replace")}
+            client = JsonHttpClient(base="", timeout=timeout, limit=1024 * 1024,
+                                    proxy=False, redirect=False)
+            status, raw = client.request_response(
+                method, url, b"{}" if method == "POST" else None,
+                timeout=timeout, limit=1024 * 1024, headers=headers,
+                accept_errors=True)
+            try:
+                value = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                value = {"ok": False, "error": raw[:4096].decode("utf-8", "replace")}
+            return {"httpStatus": status, **value}
         except Exception as error:  # noqa: BLE001
             return {"httpStatus": 0, "ok": False, "error": f"{type(error).__name__}: {error}"}
 
