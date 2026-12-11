@@ -3,6 +3,7 @@
 注册参数：SYNLOVE_MODEL_CONFIG_DIR 指向测试目录；不访问生产模型配置。
 """
 import json
+import base64
 import os
 import subprocess
 import sys
@@ -17,6 +18,10 @@ from unittest.mock import patch
 
 from kernel.storage.AtomicJson import AtomicJson
 from modelHub.ModelHubService import ModelHubHandler, ModelHubService
+from ModelInferenceUpstream import ModelInferenceUpstream
+from services.ModelHubGateway import ModelHubGateway
+from presenceAgent.PresenceModelClient import PresenceModelClient
+from screenInitiative.screenModel import ScreenModel
 
 
 class ModelConfigApiTests(unittest.TestCase):
@@ -128,6 +133,71 @@ class ModelConfigApiTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/config/models", headers={
             "Origin": "https://elsewhere.example"})[0], 403)
         self.assertEqual((self.config / "modelConfig.json").read_bytes(), before)
+
+    def test_inference_routes_text_and_image_without_exposing_credentials(self):
+        """Models 经真实 HTTP 请求两种协议；拒绝未登记候选与跨源请求。"""
+        ModelInferenceUpstream.received = []
+        ModelInferenceUpstream.fail_models = set()
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), ModelInferenceUpstream)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        try:
+            path = self.config / "modelConfig.json"
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+            cfg["providers"]["fixture"].update({
+                "baseURL": "http://127.0.0.1:%d/v1" % upstream.server_port,
+                "api": "openai-responses"})
+            path.write_text(json.dumps(cfg), encoding="utf-8")
+            body = {"provider": "fixture", "model": "alpha", "prompt": "测试提示词",
+                    "text": "在场证据", "imageBase64": base64.b64encode(b"jpeg").decode("ascii")}
+            status, value = self.request("POST", "/v1/config/infer", body)
+            self.assertEqual(status, 200)
+            self.assertEqual(value["text"], ModelInferenceUpstream.reply)
+            self.assertNotIn("old-fixture-key", json.dumps(value))
+            received = ModelInferenceUpstream.received[0]
+            self.assertEqual(received["path"], "/v1/responses")
+            self.assertEqual(received["auth"], "Bearer old-fixture-key")
+            self.assertEqual(received["body"]["input"][0]["content"][1]["type"], "input_image")
+            self.assertFalse(received["body"]["store"])
+            self.assertNotIn("tools", received["body"])
+            self.assertEqual(self.request("POST", "/v1/config/infer", {**body, "model": "unknown"})[0], 400)
+            self.assertEqual(self.request("POST", "/v1/config/infer", {**body,
+                                          "imageBase64": "not-base64"})[0], 400)
+            self.assertEqual(self.request("POST", "/v1/config/infer", body,
+                                          {"Origin": "https://elsewhere.example"})[0], 403)
+            self.assertEqual(len(ModelInferenceUpstream.received), 1)
+            prompts = self.root / "prompts"
+            prompts.mkdir()
+            (prompts / "PresenceReasoning.md").write_text("在场提示词", encoding="utf-8")
+            (prompts / "ScreenInitiative.md").write_text("屏幕提示词", encoding="utf-8")
+            ModelInferenceUpstream.reply = json.dumps({
+                "speak": False, "busy": False, "sensitive": False, "confidence": 0.9,
+                "text": "暂不打扰", "topicKey": "fixture", "emotion": "neutral", "modality": "auto"})
+            gateway = ModelHubGateway({"baseURL": self.base})
+            self.assertEqual(json.loads(PresenceModelClient(self.root, gateway).ask({"device": "pc"}))
+                             ["text"], "暂不打扰")
+            screen = ScreenModel(self.root, gateway)
+            self.assertFalse(screen.decide_screen(b"jpeg", {"device": "pc"})["speak"])
+            self.assertEqual(screen.selected_model, {"provider": "fixture", "model": "alpha"})
+            self.assertEqual(ModelInferenceUpstream.received[-1]["body"]["input"][0]
+                             ["content"][1]["type"], "input_image")
+            cfg["providers"]["fixture"]["api"] = "openai-completions"
+            path.write_text(json.dumps(cfg), encoding="utf-8")
+            self.assertEqual(self.request("POST", "/v1/config/infer", body)[0], 200)
+            self.assertEqual(ModelInferenceUpstream.received[-1]["path"], "/v1/chat/completions")
+            cfg["failover"]["order"] = [{"provider": "fixture", "model": "beta"}]
+            path.write_text(json.dumps(cfg), encoding="utf-8")
+            ModelInferenceUpstream.fail_models = {"alpha"}
+            start = len(ModelInferenceUpstream.received)
+            self.assertEqual(json.loads(PresenceModelClient(self.root, gateway).ask({}))
+                             ["text"], "暂不打扰")
+            self.assertEqual([row["body"]["model"] for row in ModelInferenceUpstream.received[start:]],
+                             ["alpha", "beta"])
+        finally:
+            ModelInferenceUpstream.fail_models = set()
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(timeout=3)
 
     def test_console_uses_model_hub_for_models_and_tool_plan(self):
         """无参数；启动真实 Node 控制台，验证模型设置及工具计划跨服务 HTTP 闭环。"""

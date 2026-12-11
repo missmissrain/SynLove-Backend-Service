@@ -22,6 +22,7 @@ from .GpuInspector import GpuInspector
 from .ModelLease import ModelLease
 from .ModelRegistry import ModelRegistry
 from .ModelConfigStore import ModelConfigStore
+from .ModelInferenceRouter import ModelInferenceRouter
 from gpuRuntime.MemoryInspector import MemoryInspector
 from gpuRuntime.SchedulerState import SchedulerState
 from kernel.transport.HttpJson import JsonHttpClient
@@ -35,6 +36,7 @@ class ModelHubService:
         self.root = Path(root).resolve()
         self.registry = ModelRegistry(self.root, config_path)
         self.config_store = ModelConfigStore(self.root)
+        self.inference = ModelInferenceRouter(self.config_store)
         self.secret_values = self._read_secret_env()
         runtime = self.root / "runtime" / "modelHub"
         self.inspector = GpuInspector()
@@ -262,13 +264,25 @@ class ModelHubHandler(BaseHTTPRequestHandler):
         if self.hub.cloud.handle(self):
             return
         route = self.path.split("?", 1)[0]
-        length = min(int(self.headers.get("Content-Length") or 0), 1024 * 1024)
+        limit = 8 * 1024 * 1024 if route == "/v1/config/infer" else 1024 * 1024
+        length = int(self.headers.get("Content-Length") or 0)
+        if length < 0 or length > limit:
+            return self._reply(413, {"ok": False, "error": "请求体过大"})
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             return self._reply(400, {"ok": False, "error": "请求体不是 JSON"})
         if not isinstance(payload, dict):
             return self._reply(400, {"ok": False, "error": "请求体必须是JSON对象"})
+        if route == "/v1/config/infer":
+            if not self._local_config_request():
+                return self._reply(403, {"ok": False, "error": "模型推理仅开放本机"})
+            try:
+                return self._reply(200, self.hub.inference.infer(payload))
+            except ValueError as error:
+                return self._reply(400, {"ok": False, "error": str(error)[:160]})
+            except (OSError, KeyError, TypeError, IndexError) as error:
+                return self._reply(502, {"ok": False, "error": type(error).__name__})
         if route in ("/v1/config/default", "/v1/config/context-window", "/v1/config/models"):
             if not self._local_config_request():
                 return self._reply(403, {"ok": False, "error": "模型配置仅开放本机"})
