@@ -7,6 +7,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler
 from fleetService.DeviceProfile import DeviceProfile
+from kernel.media.QrImage import QrImage
 
 
 class TerminalAdminHandler(BaseHTTPRequestHandler):
@@ -51,7 +52,12 @@ class TerminalAdminHandler(BaseHTTPRequestHandler):
                         "notificationsConfigured":manager.notification_publisher is not None,
                         "relayError":getattr(self.server.node,"last_error","")}
             elif self.path=="/v1/pair" and method=="POST":
-                result={"ok":True,"bundle":manager.pairing_bundle(body)}
+                bundle=manager.pairing_bundle(body)
+                result={"ok":True,"bundle":bundle}
+                if bundle.get("kind")=="android" and bundle.get("transport")=="direct":
+                    content=json.dumps(bundle,ensure_ascii=False,separators=(",",":"))
+                    result["qrImage"]=QrImage.render(content,border=4,scale=6)
+                    result["expiresSeconds"]=600
             elif self.path=="/v1/device/reserve" and method=="POST":
                 device=manager.store.reserve_device(body)
                 result={"ok":True,"device":device}
