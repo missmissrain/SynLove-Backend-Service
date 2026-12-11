@@ -2,6 +2,7 @@
 
 import concurrent.futures
 import hashlib
+import inspect
 import json
 import os
 import shutil
@@ -32,6 +33,14 @@ from BackendSupervisor import BackendSupervisor
 
 class BusinessServicesTests(unittest.TestCase):
     """验证通知去重、故障恢复、单实例与迁移边界，不使用正式数据库。"""
+
+    def test_supervisor_does_not_start_retired_schedulers(self):
+        """后台监督进程只装配尚在迁移的视频与抓取宿主，不重启旧提醒和新闻端口。"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'services.json'
+            path.write_text(json.dumps({'version': 1, 'services': {}}), encoding='utf-8')
+            jobs = BackendSupervisor(path).commands()
+            self.assertEqual(set(jobs), {'video', 'crawler'})
 
     def setUp(self):
         """无参数；真实Channels和Facts使用临时库，后台业务只能通过HTTP入队。"""
@@ -114,11 +123,12 @@ class BusinessServicesTests(unittest.TestCase):
                 self.assertFalse((path / "notifications.sqlite").exists())
 
     def test_reminder_canonical_worker_preserves_disabled_and_custom_paths(self):
-        """无参数；真实Worker使用后台自定义库与独立开关，启用后仅经Channels/Facts入队一次。"""
-        from kernel.registry.ServiceCatalog import ServiceCatalog
+        """无参数；统一插件使用后台自定义库与独立开关，启用后仅经Channels/Facts入队一次。"""
         from kernel.storage.SqlDatabase import SqlDatabase
-        from microServices.McpAdapter import McpAdapter
-        from pluginService.service.PluginRuntime import PluginRuntime
+        from pluginService.service.PluginServiceApp import PluginServiceApp
+        from pluginService.service.mcp.PluginMcp import PluginMcp
+        from pluginService.plugins.reminders.ReminderTick import ReminderTick
+        from microServices.LegacyReminderSettings import LegacyReminderSettings
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             old = root / 'newsDigest/config/newsDigest.json'
@@ -130,33 +140,33 @@ class BusinessServicesTests(unittest.TestCase):
                 'management': 'external', 'background': False, 'databasePath': 'custom/reminders.sqlite',
                 'businessConfigPath': 'custom/reminders.json'}
             config.write_text(json.dumps(settings), encoding='utf-8')
-            host = PluginRuntime.create_host('reminders', ServiceCatalog(config), root=root)
-            try:
-                self.assertNotEqual(host.worker_root, root)
-                env = host.worker_environment()
+            LegacyReminderSettings(root).ensure_config(root / 'custom/reminders.json')
+            source = Path(inspect.getfile(PluginServiceApp)).parents[1]
+            app = PluginServiceApp(source, data_roots={'reminders': root},
+                                   data_configs={'reminders': settings['services']['reminders']})
+            mcp = PluginMcp(app)
+            with patch.dict(os.environ, {'SYNLOVE_SERVICE_CONFIG': str(config)}):
                 db = root / 'custom/reminders.sqlite'
                 flag = root / 'custom/reminders.json'
-                self.assertEqual(Path(env['SYNLOVE_REMINDERS_DB']), db)
-                self.assertEqual(Path(env['SYNLOVE_REMINDERS_CONFIG']), flag)
+                self.assertEqual(app.plugin('reminders').repo.path, db)
                 def call(message):
-                    """message为MCP请求；每次使用新的单次Worker适配器，不复用已关闭实例。"""
-                    return McpAdapter(host.worker_root, 'reminders', 15, env).call(message)
+                    """message 为 MCP 请求；通过唯一插件实例执行。"""
+                    return mcp.handle({'jsonrpc': '2.0', **message}, allowed_plugin='reminders')
                 result = call({'id': 1, 'method': 'tools/call', 'params': {
                     'name': 'remind_add', 'arguments': {'text': '禁用测试', 'inSeconds': 60}}})
                 self.assertFalse(result['result'].get('isError'), result)
                 with SqlDatabase(db).session() as conn:
                     conn.execute("UPDATE reminders SET next_at='2020-01-01 00:00:00'")
-                self.assertEqual(call({'id': 2, 'method': 'service/tick'})['result']['fired'], 0)
-                self.assertEqual(host.business_snapshot()['total'], 1)
+                tick = ReminderTick(root, app=app, config_path=flag)
+                self.assertEqual(tick.fire_due(), 0)
+                self.assertEqual(app.invoke('reminders', 'snapshot', {})['total'], 1)
                 self.assertEqual(self.notifications.pending(), [])
                 old.unlink()
                 flag.write_text('{"push":{"enabled":true}}', encoding='utf-8')
-                self.assertEqual(call({'id': 3, 'method': 'service/tick'})['result']['fired'], 1)
-                self.assertEqual(call({'id': 4, 'method': 'service/tick'})['result']['fired'], 0)
+                self.assertEqual(tick.fire_due(), 1)
+                self.assertEqual(tick.fire_due(), 0)
                 self.assertEqual(len(self.notifications.pending()), 1)
                 self.assertFalse((root / 'runtime/reminders.db').exists())
-            finally:
-                host.close()
 
     def test_backend_setup_preserves_legacy_disabled_settings(self):
         """无参数；真实部署初始化快照旧禁用设置，重复初始化不覆盖独立配置或创建提醒库。"""
@@ -195,9 +205,8 @@ class BusinessServicesTests(unittest.TestCase):
             self.assertIsNone(store.claim_due())
 
     def test_canonical_news_worker_keeps_backend_paths(self):
-        """规范Worker源码与后台数据根分离，默认及自定义路径都不写入主项目数据目录。"""
-        from kernel.registry.ServiceCatalog import ServiceCatalog
-        from pluginService.service.PluginRuntime import PluginRuntime
+        """统一新闻插件源码与后台数据根分离，默认和自定义路径均保持所属。"""
+        from pluginService.service.PluginServiceApp import PluginServiceApp
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             for fields, database, business in [
@@ -205,25 +214,14 @@ class BusinessServicesTests(unittest.TestCase):
                 ({'databasePath': 'custom/news.sqlite', 'businessConfigPath': 'custom/news.json'},
                  'custom/news.sqlite', 'custom/news.json'),
             ]:
-                config = root / 'binding.json'
-                config.write_text(json.dumps({'version': 1, 'services': {'digest': {
-                    'baseURL': 'http://127.0.0.1:1/v1', 'management': 'external',
-                    'background': False, **fields}}}), encoding='utf-8')
+                source = Path(inspect.getfile(PluginServiceApp)).parents[1]
                 with patch.dict(os.environ, {'SYNLOVE_DIGEST_DB': '', 'SYNLOVE_DIGEST_CONFIG': ''}):
-                    host = PluginRuntime.create_host('digest', ServiceCatalog(config), root=root)
-                    try:
-                        env = host.worker_environment()
-                        self.assertEqual(Path(env['SYNLOVE_DIGEST_DB']), root / database)
-                        self.assertEqual(Path(env['SYNLOVE_DIGEST_CONFIG']), root / business)
-                        self.assertNotEqual(host.worker_root, root)
-                        self.assertTrue((host.worker_root / 'pluginService/plugins/news/Plugin.py').is_file())
-                    finally:
-                        host.close()
-            blocked = root / 'missingDependency'
-            with patch('pluginService.service.PluginRuntime.importlib.util.find_spec', return_value=None):
-                with self.assertRaisesRegex(RuntimeError, 'jsonschema'):
-                    PluginRuntime.create_host('digest', ServiceCatalog(config), root=blocked)
-            self.assertFalse(blocked.exists())
+                    app = PluginServiceApp(source, data_roots={'news': root}, data_configs={'news': fields})
+                    plugin = app.plugin('news')
+                    self.assertEqual(plugin.database, root / database)
+                    self.assertEqual(plugin.business, root / business)
+                    self.assertNotEqual(source.parent, root)
+                    self.assertTrue((source / 'plugins/news/Plugin.py').is_file())
 
     def test_exclusive_service_lock(self):
         """同一状态目录第二个调度实例必须被拒绝，释放后才能重新获得锁。"""

@@ -38,11 +38,11 @@ class BackendSupervisor:
             self.env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
 
     def commands(self):
-        """无参数；只允许固定四项业务、可选RSSHub和可选出站节点，不加载个人实例。"""
+        """无参数；只允许视频与抓取两项迁移期业务、可选RSSHub和出站节点。"""
         jobs = {}
         from pluginService.service.PluginRuntime import PluginRuntime
         entry = Path(inspect.getfile(PluginRuntime)).resolve()
-        for name in ("reminders", "digest", "video", "crawler"):
+        for name in ("video", "crawler"):
             cfg = self.registry.get_service(name)
             jobs[name] = ([sys.executable, str(entry), name, '--data-root', str(self.root),
                            '--config', str(self.registry.path.resolve()),
@@ -104,7 +104,7 @@ class BackendSupervisor:
                     pass
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                list(pool.map(stop_service, ("reminders", "digest", "video", "crawler")))
+                list(pool.map(stop_service, ("video", "crawler")))
             for name in list(self.children):
                 self.processes.stop(name, timeout=10, tree=True)
             lease.close()

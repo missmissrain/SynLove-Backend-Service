@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from microServices.McpAdapter import McpAdapter
 from microServices.ArtifactStore import ArtifactStore
-from microServices.OperationStore import OperationStore
+from kernel.storage.OperationRepository import OperationRepository
 from microServices.BoundedHttpServer import BoundedHttpServer
 from kernel.storage.SqlDatabase import SqlDatabase
 
@@ -25,14 +25,18 @@ class CanonicalRuntimeTests(unittest.TestCase):
     def test_real_module_sources_are_canonical(self):
         """无参数；后台宿主所导入的三个类均来自规范源码，旧文件必须不存在。"""
         canonical = Path(inspect.getfile(McpAdapter)).resolve().parents[1]
-        for cls in (ArtifactStore, OperationStore, BoundedHttpServer):
+        for cls in (ArtifactStore, BoundedHttpServer):
             self.assertEqual(Path(inspect.getfile(cls)).resolve(), canonical / 'microServices' / (cls.__name__ + '.py'))
             self.assertFalse((ROOT / 'microServices' / (cls.__name__ + '.py')).exists())
-        for name in ('ServiceManager', 'ServiceMcpBridge', 'ServiceCli', 'ServiceHost', 'ServiceHttpHandler'):
+        self.assertEqual(Path(inspect.getfile(OperationRepository)).resolve(),
+                         canonical / 'kernel/storage/OperationRepository.py')
+        self.assertFalse((canonical / 'microServices/OperationStore.py').exists())
+        for name in ('ServiceManager', 'ServiceCli', 'ServiceHost', 'ServiceHttpHandler'):
             self.assertEqual(Path(importlib.util.find_spec('microServices.' + name).origin).resolve(),
                              canonical / 'microServices' / (name + '.py'))
             self.assertFalse((ROOT / 'microServices' / (name + '.py')).exists())
         self.assertFalse((ROOT / 'microServices/FeatureReadiness.py').exists())
+        self.assertFalse((canonical / 'microServices/ServiceMcpBridge.py').exists())
 
     def test_legacy_database_keeps_hashes_and_uncertain_state(self):
         """无参数；旧表中的完成结果保留、running变unknown、冲突ID拒绝，正文过期后仍不重放。"""
@@ -45,7 +49,7 @@ class CanonicalRuntimeTests(unittest.TestCase):
                 conn.execute('CREATE TABLE operations(id TEXT PRIMARY KEY,hash TEXT NOT NULL,state TEXT NOT NULL,result TEXT,created REAL NOT NULL)')
                 conn.execute('INSERT INTO operations VALUES(?,?,?,?,?)', ('done', digest, 'done', json.dumps(reply), 0))
                 conn.execute('INSERT INTO operations VALUES(?,?,?,?,?)', ('interrupted', digest, 'running', None, 0))
-            store = OperationStore(path)
+            store = OperationRepository(path)
             self.assertEqual(store.begin('done', payload), {'id': 'done', 'state': 'done', 'result': reply})
             self.assertEqual(store.get('interrupted')['state'], 'unknown')
             with self.assertRaisesRegex(ValueError, 'requestId'):
