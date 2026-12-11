@@ -22,13 +22,13 @@ class VoiceMailbox:
 
     def __init__(self, root, gateway=None, call=None, playback=None):
         """root为私有目录、gateway为目录注入网关；call为测试注入，playback为独立播放路由。"""
-        if not isinstance(gateway, str) or not gateway.strip():
-            raise ValueError("语音网关缺少ServiceCatalog.channels.voiceBaseURL")
-        gateway = gateway.rstrip("/")
+        if gateway is not None and (not isinstance(gateway, str) or not gateway.strip()):
+            raise ValueError("语音网关地址无效")
+        gateway = gateway.rstrip("/") if isinstance(gateway, str) else None
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.gateway = gateway
-        self.http = JsonHttpClient(base=gateway, timeout=60, limit=12 * 1024 * 1024)
+        self.http = JsonHttpClient(base=gateway, timeout=60, limit=12 * 1024 * 1024) if gateway else None
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="SynLoveVoice")
         self.call = call or self._call_gateway
@@ -128,6 +128,8 @@ class VoiceMailbox:
 
     def _prewarm(self, device):
         """device 为已验签终端；请求网关预载流式 ASR 并在就绪后播提示音。"""
+        if self.http is None:
+            raise RuntimeError("语音网关缺少ServiceCatalog.channels.voiceBaseURL")
         raw = self.http.request_bytes("POST", "/v1/voice/prewarm", b"", timeout=60,
                                       limit=4096, headers={"X-Device-Id": device})
         return json.loads(raw)
@@ -182,6 +184,8 @@ class VoiceMailbox:
 
     def _call_gateway(self, raw, device, ident, follow, wake=False):
         """raw为WAV；device/ident标识真实设备与幂等任务；follow由播报回执决定，wake由KWS决定。"""
+        if self.http is None:
+            raise RuntimeError("语音网关缺少ServiceCatalog.channels.voiceBaseURL")
         response = self.http.request_bytes(
             "POST", "/v1/voice/turn", raw, timeout=240,
             limit=12 * 1024 * 1024, headers={
