@@ -1,0 +1,186 @@
+"""功能：验证模型目录和凭据只由 ModelHub HTTP 修改。
+实现：临时配置和回环服务覆盖脱敏读取、写入、回滚、非法参数及跨源拒绝。
+注册参数：SYNLOVE_MODEL_CONFIG_DIR 指向测试目录；不访问生产模型配置。
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from kernel.storage.AtomicJson import AtomicJson
+from modelHub.ModelHubService import ModelHubHandler, ModelHubService
+
+
+class ModelConfigApiTests(unittest.TestCase):
+    """模型配置的真实 HTTP 管理契约。"""
+
+    def setUp(self):
+        """无参数；创建隔离配置及随机端口的 ModelHub。"""
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.config = self.root / "models"
+        self.config.mkdir()
+        (self.config / "modelConfig.json").write_text(json.dumps({
+            "providers": {"fixture": {"baseURL": "https://model.example/v1", "models": [
+                {"id": "alpha", "name": "Alpha", "input": ["text"]}]}},
+            "defaultModel": {"provider": "fixture", "model": "alpha"},
+            "failover": {"enabled": True, "order": [{"provider": "fixture", "model": "alpha"}]},
+            "other": "preserve"}), encoding="utf-8")
+        (self.config / "secrets.json").write_text(json.dumps({
+            "providers": {"fixture": {"apiKey": "old-fixture-key"}},
+            "weixin": {"token": "other-owner-token"}}), encoding="utf-8")
+        self.env = patch.dict(os.environ, {"SYNLOVE_MODEL_CONFIG_DIR": str(self.config)})
+        self.env.start()
+        (self.root / "modelHub.json").write_text(json.dumps({"version": 1, "models": []}), encoding="utf-8")
+        ModelHubHandler.hub = ModelHubService(self.root, self.root / "modelHub.json")
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), ModelHubHandler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = "http://127.0.0.1:%d" % self.server.server_port
+
+    def tearDown(self):
+        """无参数；释放服务、环境与临时目录。"""
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+        ModelHubHandler.hub = None
+        self.env.stop()
+        self.temp.cleanup()
+
+    def request(self, method, route, body=None, headers=None):
+        """method/route/body/headers 为回环 HTTP 请求；返回状态码和 JSON。"""
+        raw = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(self.base + route, raw,
+                                         {"Content-Type": "application/json", **(headers or {})}, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+
+    def test_read_and_update_model_config_without_exposing_keys(self):
+        """目录响应脱敏；默认模型与窗口写入后再读可见。"""
+        status, catalog = self.request("GET", "/v1/config/models")
+        self.assertEqual(status, 200)
+        self.assertNotIn("old-fixture-key", json.dumps(catalog))
+        self.assertNotIn("other-owner-token", json.dumps(catalog))
+        self.assertEqual(catalog["default"]["model"], "alpha")
+        self.assertEqual(self.request("GET", "/v1/config/failover")[1]["order"], ["fixture/alpha"])
+        status, saved = self.request("POST", "/v1/config/context-window",
+                                     {"provider": "fixture", "model": "alpha", "tokens": 32000})
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["contextWindow"], 32000)
+        status, saved = self.request("POST", "/v1/config/default",
+                                     {"provider": "fixture", "model": "alpha"})
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["default"], {"provider": "fixture", "model": "alpha"})
+        self.assertEqual(self.request("GET", "/v1/config/models")[1]["providers"][0]
+                         ["models"][0]["contextWindow"], 32000)
+
+    def test_add_provider_preserves_other_secrets_and_rolls_back_on_failure(self):
+        """新 provider 分文件保存；密钥写失败时定义文件恢复。"""
+        body = {"provider": "second", "model": "beta", "baseURL": "https://second.example/v1",
+                "apiKey": "new-fixture-key", "vision": True}
+        status, saved = self.request("POST", "/v1/config/models", body)
+        self.assertEqual(status, 200)
+        self.assertNotIn("new-fixture-key", json.dumps(saved))
+        config = json.loads((self.config / "modelConfig.json").read_text(encoding="utf-8"))
+        secrets = json.loads((self.config / "secrets.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["other"], "preserve")
+        self.assertNotIn("apiKey", config["providers"]["second"])
+        self.assertEqual(secrets["providers"]["second"]["apiKey"], "new-fixture-key")
+        self.assertEqual(secrets["weixin"]["token"], "other-owner-token")
+        before = json.loads((self.config / "modelConfig.json").read_text(encoding="utf-8"))
+        original_write = AtomicJson.write
+
+        def fail_secret(path, value):
+            """path/value 为写入参数；模拟密钥文件不可写。"""
+            if Path(path).name == "secrets.json":
+                raise OSError("fixture")
+            return original_write(path, value)
+
+        with patch.object(AtomicJson, "write", side_effect=fail_secret):
+            status, _ = self.request("POST", "/v1/config/models",
+                                     {"provider": "third", "model": "gamma",
+                                      "baseURL": "https://third.example", "apiKey": "failed-key"})
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads((self.config / "modelConfig.json").read_text(encoding="utf-8")), before)
+
+    def test_invalid_or_cross_origin_write_does_not_change_config(self):
+        """拒绝未知模型、无效窗口及浏览器跨源管理请求。"""
+        before = (self.config / "modelConfig.json").read_bytes()
+        self.assertEqual(self.request("POST", "/v1/config/default",
+                                      {"provider": "fixture", "model": "missing"})[0], 400)
+        self.assertEqual(self.request("POST", "/v1/config/context-window",
+                                      {"provider": "fixture", "model": "alpha", "tokens": 500})[0], 400)
+        self.assertEqual(self.request("POST", "/v1/config/models",
+                                      {"provider": "third", "model": "gamma",
+                                       "baseURL": "https://third.example"},
+                                      {"Origin": "https://elsewhere.example"})[0], 403)
+        self.assertEqual(self.request("GET", "/v1/config/models", headers={
+            "Origin": "https://elsewhere.example"})[0], 403)
+        self.assertEqual((self.config / "modelConfig.json").read_bytes(), before)
+
+    def test_console_uses_model_hub_for_models_and_tool_plan(self):
+        """无参数；启动真实 Node 控制台，验证模型设置及工具计划跨服务 HTTP 闭环。"""
+        root = Path(os.environ.get("SYNLOVE_PERSONAL_AGENT_ROOT") or
+                    Path(__file__).resolve().parents[2] / "personal-agent")
+        service = self.root / "serviceConfig.json"
+        catalog = json.loads((root / "config" / "serviceConfig.example.json").read_text(encoding="utf-8"))
+        catalog["services"]["modelhub"]["baseURL"] = self.base
+        service.write_text(json.dumps(catalog), encoding="utf-8")
+        script = """
+import { server } from './console/server.mjs'
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+const url = `http://127.0.0.1:${server.address().port}`
+async function call(path, body) {
+  const response = await fetch(url + path, body === undefined ? {} : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })
+  return { status: response.status, body: await response.json() }
+}
+try {
+  const before = await call('/api/models')
+  const window = await call('/api/models/context-window',
+    { provider: 'fixture', model: 'alpha', tokens: 48000 })
+  const added = await call('/api/models/add',
+    { provider: 'fixture', model: 'beta' })
+  const selected = await call('/api/models/default',
+    { provider: 'fixture', model: 'beta' })
+  const after = await call('/api/models')
+  const tools = await call('/api/tools')
+  console.log(JSON.stringify({ before, window, added, selected, after, toolsStatus: tools.status }))
+} finally {
+  await new Promise(resolve => server.close(resolve))
+}
+"""
+        result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=root,
+                                env={**os.environ, "SYNLOVE_SERVICE_CONFIG": str(service)},
+                                capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual([data[name]["status"] for name in
+                          ("before", "window", "added", "selected", "after")], [200] * 5)
+        self.assertEqual(data["before"]["body"]["default"]["model"], "alpha")
+        self.assertEqual(data["after"]["body"]["default"]["model"], "beta")
+        self.assertEqual(data["after"]["body"]["providers"][0]["models"][0]
+                         ["contextWindow"], 48000)
+        self.assertEqual(data["toolsStatus"], 200)
+        command = subprocess.run([sys.executable, "-X", "utf8", "switch_model.py",
+                                  "fixture", "alpha"], cwd=root,
+                                 env={**os.environ, "SYNLOVE_SERVICE_CONFIG": str(service)},
+                                 capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(command.returncode, 0, command.stderr)
+        self.assertEqual(self.request("GET", "/v1/config/models")[1]["default"]["model"], "alpha")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,6 +21,7 @@ from .CloudGateway import CloudGateway
 from .GpuInspector import GpuInspector
 from .ModelLease import ModelLease
 from .ModelRegistry import ModelRegistry
+from .ModelConfigStore import ModelConfigStore
 from gpuRuntime.MemoryInspector import MemoryInspector
 from gpuRuntime.SchedulerState import SchedulerState
 from kernel.transport.HttpJson import JsonHttpClient
@@ -33,6 +34,7 @@ class ModelHubService:
         """root 为后台仓库根目录；config_path 可选，用于服务器覆盖默认登记表。"""
         self.root = Path(root).resolve()
         self.registry = ModelRegistry(self.root, config_path)
+        self.config_store = ModelConfigStore(self.root)
         self.secret_values = self._read_secret_env()
         runtime = self.root / "runtime" / "modelHub"
         self.inspector = GpuInspector()
@@ -206,6 +208,13 @@ class ModelHubHandler(BaseHTTPRequestHandler):
 
     hub: ModelHubService | None = None
 
+    def _local_config_request(self) -> bool:
+        """无参数；配置管理仅接受本机服务调用，拒绝浏览器跨源访问。"""
+        host = self.headers.get("Host", "").split(":")[0].lower()
+        return (self.client_address[0] in ("127.0.0.1", "::1") and
+                host in ("127.0.0.1", "localhost", "[::1]") and
+                not self.headers.get("Origin") and not self.headers.get("Sec-Fetch-Site"))
+
     def log_message(self, _format: str, *_args) -> None:
         """压低默认访问日志，避免把请求内容写入日志。"""
         return
@@ -235,6 +244,15 @@ class ModelHubHandler(BaseHTTPRequestHandler):
         if route == "/v1/readiness":
             service = self.path.split("service=", 1)[1].split("&", 1)[0] if "service=" in self.path else ""
             return self._reply(200, self.hub.readiness(service))
+        if route in ("/v1/config/models", "/v1/config/failover"):
+            if not self._local_config_request():
+                return self._reply(403, {"ok": False, "error": "模型配置仅开放本机"})
+            try:
+                value = (self.hub.config_store.models() if route.endswith("models") else
+                         self.hub.config_store.failover())
+                return self._reply(200, value)
+            except (OSError, ValueError) as error:
+                return self._reply(503, {"ok": False, "error": type(error).__name__})
         return self._reply(404, {"ok": False, "error": "route not found"})
 
     def do_POST(self) -> None:
@@ -251,6 +269,19 @@ class ModelHubHandler(BaseHTTPRequestHandler):
             return self._reply(400, {"ok": False, "error": "请求体不是 JSON"})
         if not isinstance(payload, dict):
             return self._reply(400, {"ok": False, "error": "请求体必须是JSON对象"})
+        if route in ("/v1/config/default", "/v1/config/context-window", "/v1/config/models"):
+            if not self._local_config_request():
+                return self._reply(403, {"ok": False, "error": "模型配置仅开放本机"})
+            try:
+                store = self.hub.config_store
+                action = {"/v1/config/default": store.set_default,
+                          "/v1/config/context-window": store.set_context_window,
+                          "/v1/config/models": store.add_model}[route]
+                return self._reply(200, action(payload))
+            except ValueError as error:
+                return self._reply(400, {"ok": False, "error": str(error)[:160]})
+            except OSError as error:
+                return self._reply(503, {"ok": False, "error": type(error).__name__})
         if route == "/v1/gpu/unload":
             name = str(payload.get("model") or "")
             result = self.hub.unload(name)
