@@ -128,7 +128,6 @@ class BusinessServicesTests(unittest.TestCase):
         from pluginService.service.PluginServiceApp import PluginServiceApp
         from pluginService.service.mcp.PluginMcp import PluginMcp
         from pluginService.plugins.reminders.ReminderTick import ReminderTick
-        from microServices.LegacyReminderSettings import LegacyReminderSettings
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             old = root / 'newsDigest/config/newsDigest.json'
@@ -140,7 +139,6 @@ class BusinessServicesTests(unittest.TestCase):
                 'management': 'external', 'background': False, 'databasePath': 'custom/reminders.sqlite',
                 'businessConfigPath': 'custom/reminders.json'}
             config.write_text(json.dumps(settings), encoding='utf-8')
-            LegacyReminderSettings(root).ensure_config(root / 'custom/reminders.json')
             source = Path(inspect.getfile(PluginServiceApp)).parents[1]
             app = PluginServiceApp(source, data_roots={'reminders': root},
                                    data_configs={'reminders': settings['services']['reminders']})
@@ -168,9 +166,11 @@ class BusinessServicesTests(unittest.TestCase):
                 self.assertEqual(len(self.notifications.pending()), 1)
                 self.assertFalse((root / 'runtime/reminders.db').exists())
 
-    def test_backend_setup_preserves_legacy_disabled_settings(self):
-        """无参数；真实部署初始化快照旧禁用设置，重复初始化不覆盖独立配置或创建提醒库。"""
+    def test_backend_setup_leaves_reminder_settings_to_plugin(self):
+        """无参数；后台初始化不越权写提醒配置，插件首次调度保留旧禁用设置。"""
         from BackendSetup import BackendSetup
+        from pluginService.plugins.reminders.ReminderTick import ReminderTick
+        from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / 'businessRuntime'
             for name in ('config/serviceConfig.example.json', 'newsDigest/config/newsDigest.example.json',
@@ -185,6 +185,10 @@ class BusinessServicesTests(unittest.TestCase):
             old.write_text('{"push":{"enabled":false}}', encoding='utf-8')
             BackendSetup(root).initialize_files()
             flag = root / 'reminders/config/reminderConfig.json'
+            self.assertFalse(flag.exists())
+            app = Mock()
+            self.assertEqual(ReminderTick(root, app=app).fire_due(), 0)
+            app.plugin.assert_not_called()
             self.assertFalse(json.loads(flag.read_text(encoding='utf-8'))['push']['enabled'])
             flag.write_text('{"push":{"enabled":true}}', encoding='utf-8')
             BackendSetup(root).initialize_files()
