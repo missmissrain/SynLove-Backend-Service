@@ -28,6 +28,7 @@ class TerminalNotificationPublisherTests(unittest.TestCase):
         self.manager = TerminalManager({
             "runtimeDir": str(self.root / "server"),
             "keyPath": str(self.root / "server.pem"),
+            "voiceGatewayURL": "http://127.0.0.1:8812",
         }, notification_publisher=publish)
         self.device = self.manager.store.reserve_device({"id": "device", "name": "测试设备",
                                                          "kind": "windows", "transport": "direct"})

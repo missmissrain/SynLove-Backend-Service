@@ -29,13 +29,15 @@ class TerminalManager:
         self.store = DeviceStore(self.root/"devices.sqlite")
         # 设备清单只由 DeviceRegistry 从仓储提供，禁止生成 devices.json 旁路。
         self.registry = DeviceRegistry(self.store)
-        self.audio_routes = AudioRouteClient(config.get("voiceGatewayToken", ""))
+        gateway = config.get("voiceGatewayURL")
+        self.audio_routes = AudioRouteClient(gateway, config.get("voiceGatewayToken", "")) \
+            if config.get("unifiedAudioRouting") is True else None
         router = VoicePlaybackRouter(self.store,
             config.get("voiceRoutingPath") or
             Path(config["keyPath"]).resolve().parent.parent / "config/VoiceRouting.json",
             queue_command=self.queue_command,
-            resolver=self.audio_routes.request_route if config.get("unifiedAudioRouting") is True else None)
-        self.voice = VoiceMailbox(self.root/"voice", playback=router.route_audio)
+            resolver=self.audio_routes.request_route if self.audio_routes else None)
+        self.voice = VoiceMailbox(self.root/"voice", gateway=gateway, playback=router.route_audio)
 
     def close(self):
         """无参数；关闭设备清单库与独立指令库连接。"""

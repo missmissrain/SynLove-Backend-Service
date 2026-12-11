@@ -1,6 +1,6 @@
 """语音中继信箱：分块暂存已验签设备录音，后台串行调用主人格语音网关并回传音频。
 
-注册参数root为私有运行目录；gateway默认回环8812，支持依赖注入测试。
+注册参数root为私有运行目录；gateway必须由ServiceCatalog.channels.voiceBaseURL注入。
 默认录音20秒、单块12KiB、每设备最多两项未完成任务、十分钟后清理暂存。
 """
 import base64
@@ -20,10 +20,11 @@ from kernel.transport.HttpJson import JsonHttpClient
 class VoiceMailbox:
     """将长时推理与三秒心跳分开，不阻塞其他终端的控制链路。"""
 
-    def __init__(self, root, gateway="http://127.0.0.1:8812", call=None, playback=None):
-        """root为私有目录、gateway为回环网关；call为测试注入，playback为独立播放路由。"""
-        if gateway != "http://127.0.0.1:8812":
-            raise ValueError("语音网关必须是指定回环服务")
+    def __init__(self, root, gateway=None, call=None, playback=None):
+        """root为私有目录、gateway为目录注入网关；call为测试注入，playback为独立播放路由。"""
+        if not isinstance(gateway, str) or not gateway.strip():
+            raise ValueError("语音网关缺少ServiceCatalog.channels.voiceBaseURL")
+        gateway = gateway.rstrip("/")
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.gateway = gateway
