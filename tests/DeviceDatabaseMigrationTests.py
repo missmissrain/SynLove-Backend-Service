@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "personal-agent"))
@@ -18,6 +19,74 @@ from terminalService.fleetService.DeviceDatabaseMigration import DeviceDatabaseM
 
 class DeviceDatabaseMigrationTests(unittest.TestCase):
     """校验清单表和 commands 表拆分后数据完全一致。"""
+
+    def make_source(self, path):
+        """path 为临时源库路径；建立拆分所需五张表并返回连接。"""
+        db = sqlite3.connect(path)
+        db.executescript("""
+            CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT);
+            CREATE TABLE pairs(code TEXT PRIMARY KEY,deviceId TEXT,expires REAL);
+            CREATE TABLE messages(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,delivered INTEGER);
+            CREATE TABLE nonces(id TEXT PRIMARY KEY,expires REAL,reply TEXT);
+            CREATE TABLE commands(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,state TEXT,result TEXT,created REAL);
+            INSERT INTO devices VALUES('d1','测试');
+            INSERT INTO commands VALUES('c1','d1','{}','queued',NULL,1.0);
+        """)
+        db.commit()
+        return db
+
+    def test_publication_failure_restores_all_previous_outputs(self):
+        """发布第二份文件失败时，首份数据库及旧清单均恢复原字节。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "devices.sqlite"
+            self.make_source(source).close()
+            out = root / "split"
+            migration = DeviceDatabaseMigration(source, out)
+            migration.migrate()
+            originals = {path.name: path.read_bytes() for path in out.iterdir() if path.is_file()}
+            real = __import__("os").replace
+            failed = False
+
+            def replace(staged, final):
+                """staged/final 为发布文件；只在指令库首次发布时注入错误。"""
+                nonlocal failed
+                if Path(final).name == "devices-commands.sqlite" and not failed:
+                    failed = True
+                    raise OSError("simulated publish failure")
+                return real(staged, final)
+
+            with patch("terminalService.fleetService.DeviceDatabaseMigration.os.replace", side_effect=replace):
+                with self.assertRaisesRegex(OSError, "publish failure"):
+                    DeviceDatabaseMigration(source, out, overwrite=True).migrate()
+            self.assertTrue(failed)
+            self.assertEqual({path.name: path.read_bytes() for path in out.iterdir() if path.is_file()}, originals)
+
+    def test_wal_write_during_copy_rejects_publication(self):
+        """源库 WAL 在拷贝时提交新指令，发布前必须拒绝旧快照。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "devices.sqlite"
+            writer = self.make_source(source)
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.commit()
+            migration = DeviceDatabaseMigration(source, root / "split")
+            original = migration._checks
+
+            def change(*args):
+                """args 为待校验的源库与拆分库；校验后模拟另一连接提交。"""
+                value = original(*args)
+                writer.execute("INSERT INTO commands VALUES('c2','d1','{}','queued',NULL,2.0)")
+                writer.commit()
+                return value
+
+            try:
+                with patch.object(migration, "_checks", side_effect=change):
+                    with self.assertRaisesRegex(RuntimeError, "源库在迁移期间发生变化"):
+                        migration.migrate()
+                self.assertFalse((root / "split/devices-inventory.sqlite").exists())
+            finally:
+                writer.close()
 
     def test_migrate_preserves_rows_and_source(self):
         """源库不变，两个目标库逐表行数和哈希一致。"""
