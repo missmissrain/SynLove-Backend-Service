@@ -1,5 +1,5 @@
 """功能：从命令行执行设备数据库物理拆分迁移。
-实现：调用 fleetService.DeviceDatabaseMigration，输出可审计 JSON，不接管线上服务。
+实现：调用 terminalService.fleetService.DeviceDatabaseMigration，输出可审计 JSON，不接管线上服务。
 注册参数：--source 旧 devices.sqlite；--output 拆分目录；--overwrite 显式覆盖已有产物。
 """
 
@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(1, str(ROOT.parent / "personal-agent"))
-from fleetService.DeviceDatabaseMigration import DeviceDatabaseMigration
+from terminalService.fleetService.DeviceDatabaseMigration import DeviceDatabaseMigration
 
 
 def main():

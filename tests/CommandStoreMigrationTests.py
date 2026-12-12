@@ -6,7 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from fleetService.DeviceStore import DeviceStore
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "personal-agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "terminal-pc"))
+from terminalService.fleetService.DeviceStore import DeviceStore
 from kernel.storage.SqlDatabase import SqlDatabase
 
 

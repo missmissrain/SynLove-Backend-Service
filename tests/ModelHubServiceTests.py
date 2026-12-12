@@ -4,6 +4,7 @@
 """
 
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -75,6 +76,27 @@ class ModelHubServiceTests(unittest.TestCase):
         self.assertTrue(value["ok"])
         self.assertEqual(value["modelService"], "tts")
 
+    def test_backend_credential_is_owned_by_models(self):
+        """无参数；回环管理接口保存密钥且仅向服务调用方返回，其他密钥字段保持不变。"""
+        folder = self.root / "modelConfig"
+        folder.mkdir()
+        path = folder / "secrets.json"
+        path.write_text(json.dumps({"providers": {"fixture": {"apiKey": "other"}}}), "utf-8")
+        with patch.dict(os.environ, {"SYNLOVE_MODEL_CONFIG_DIR": str(folder)}):
+            status, saved = self.request("POST", "/v1/config/backend-credential", {"apiKey": "fixture-key"})
+            self.assertEqual((status, saved["hasApiKey"]), (200, True))
+            status, current = self.request("GET", "/v1/config/backend-credential")
+            self.assertEqual((status, current["apiKey"]), (200, "fixture-key"))
+            browser = urllib.request.Request(self.base + "/v1/config/backend-credential",
+                                             headers={"Origin": "http://127.0.0.1:3082"})
+            with self.assertRaises(urllib.error.HTTPError) as rejected:
+                urllib.request.urlopen(browser, timeout=5)
+            self.assertEqual(rejected.exception.code, 403)
+            self.assertEqual(json.loads(path.read_text("utf-8"))["providers"]["fixture"]["apiKey"], "other")
+            status, cleared = self.request("POST", "/v1/config/backend-credential", {"clearApiKey": True})
+            self.assertEqual((status, cleared["hasApiKey"]), (200, False))
+            self.assertTrue(list(folder.glob("secrets.json.bak-*")))
+
     def test_unknown_model_is_rejected_without_loading(self):
         """未登记模型的加载与卸载都返回冲突，不产生模型副作用。"""
         status, result = self.request("POST", "/v1/gpu/load", {"model": "unknown"})
@@ -95,6 +117,21 @@ class ModelHubServiceTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(result["ok"])
             self.assertEqual(result["mode"], "lazy")
+
+    def test_wrong_health_identity_never_launches_second_process(self):
+        """无参数；端口有响应但服务身份错误时不在同一端口启动模型。"""
+        hub = ModelHubHandler.hub
+        model = {"name": "asr-whisper", "service": "asr", "expectedService": "asr",
+                 "enabled": True, "healthUrl": "http://127.0.0.1:1/health",
+                 "launch": {"pythonEnv": "SYNLOVE_ASR_PYTHON", "script": "missing.py"}}
+        with patch.object(hub.registry, "models", return_value=[model]), \
+                patch.object(hub, "_request_json", return_value={
+                    "httpStatus": 200, "ok": True, "service": "wrong", "protocol": 1}), \
+                patch.object(hub.launcher, "start") as start:
+            status, result = self.request("POST", "/v1/gpu/load", {"model": "asr"})
+        self.assertEqual(status, 409)
+        self.assertFalse(result["ok"])
+        start.assert_not_called()
 
     def test_ambiguous_service_alias_is_rejected(self):
         """同一服务有多个启用模型时拒绝猜测；精确模型名仍然有效。"""
@@ -122,6 +159,19 @@ class ModelHubServiceTests(unittest.TestCase):
             self.assertTrue(result["ok"])
             self.assertEqual(result["target"], "tts-breeze")
             unload.assert_called_once_with("llm-gemma")
+
+    def test_managed_shutdown_stops_only_owned_models(self):
+        """本机关闭入口先回收受管模型，再停止 ModelHub HTTP 服务。"""
+        hub = ModelHubHandler.hub
+        with patch.object(hub.registry, "models", return_value=[{"name": "llm-gemma"}]), \
+                patch.object(hub.launcher, "status", return_value={"running": True}), \
+                patch.object(hub.launcher, "stop", return_value=True) as stop:
+            status, value = self.request("POST", "/shutdown", {})
+            self.assertEqual(status, 200)
+            self.assertEqual(value["stoppedModels"], ["llm-gemma"])
+            stop.assert_called_once_with("llm-gemma")
+        self.thread.join(3)
+        self.assertFalse(self.thread.is_alive())
 
 
 if __name__ == "__main__":

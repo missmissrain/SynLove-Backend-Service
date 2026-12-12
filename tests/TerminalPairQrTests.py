@@ -9,7 +9,11 @@ import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import Mock
 
-from fleetService.TerminalAdminHandler import TerminalAdminHandler
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "personal-agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "terminal-pc"))
+from terminalService.fleetService.TerminalAdminHandler import TerminalAdminHandler
 from kernel.transport.HttpJson import JsonHttpClient
 
 
@@ -58,6 +62,15 @@ class TerminalPairQrTests(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertNotIn("fixture-secret", raw.decode("utf-8"))
         self.server.manager.pairing_bundle.assert_not_called()
+
+    def test_public_health_identifies_only_new_instance(self):
+        """无参数；无凭据健康请求仅暴露非敏感身份，旧实例不能冒充独立终端。"""
+        public = JsonHttpClient("http://127.0.0.1:%d" % self.server.server_port)
+        self.assertEqual(public.request_json("GET", "/health"), {
+            "ok": True, "service": "terminal", "protocol": 1, "owner": "legacy"})
+        self.server.owner = "terminalService"
+        self.assertEqual(public.request_json("GET", "/health")["owner"], "terminalService")
+        self.assertEqual(public.request_response("GET", "/v1/health", accept_errors=True)[0], 401)
 
 
 if __name__ == "__main__":

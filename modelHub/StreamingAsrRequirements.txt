@@ -1,0 +1,3 @@
+numpy
+sherpa-onnx
+websockets>=15,<16

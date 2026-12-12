@@ -34,7 +34,7 @@ import threading
 import time
 import traceback
 import uuid
-from http.server import ThreadingHTTPServer
+from kernel.transport.BoundedHttpServer import BoundedHttpServer
 if __package__:
     from .AudioHttp import AudioHttp
 else:
@@ -725,7 +725,7 @@ def main(argv):
     coordinator = GpuCoordinator(Path(ROOT).parent, "tts")
     _state["int8_margin_mb"] = int(coordinator.config.get("services", {}).get("tts", {}).get("memoryMarginMb", 1500))
     Handler.residency = TtsResidency(_state, Handler.request_lock, coordinator)
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server = BoundedHttpServer((args.host, args.port), Handler)
     log(f"Breeze-TTS 服务启动：端口 {args.port} 权重 {args.ckpt} 闲置退出 {args.idle_seconds}s "
         f"每段≤{args.max_chars}字 单次≤{args.max_total_chars}字")
     log(f"稳定性模式：GPU推理保留，CUDA Graph={_state['int8_fast_backbone']}，独立故障日志已启用")

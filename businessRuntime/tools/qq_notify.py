@@ -1,6 +1,6 @@
 """视频报告通知兼容入口。参数text为后台任务摘要；只存通知队列，不读取任何QQ账号。"""
 
-from channels.NotificationPublisher import NotificationPublisher
+from kernel.transport.NotificationPublisher import NotificationPublisher
 
 
 def send_qq_text_message(text, dry_run=False):

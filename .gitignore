@@ -5,6 +5,8 @@ node_modules/
 .env
 *.env.local
 models/
+/vendor/
+/.serviceEnvs/
 *.gguf
 *.bin
 *.safetensors

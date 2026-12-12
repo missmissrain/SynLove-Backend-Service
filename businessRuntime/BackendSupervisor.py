@@ -1,35 +1,34 @@
-"""后台业务批量启动器。参数--config指定服务配置，--relay-config可选出站节点，--rsshub-entry可选已构建RSSHub入口。"""
+"""功能：监督后台出站节点与可选 RSSHub 进程。
+实现：插件业务统一由 Plugins 服务运行；本类只保留节点与 RSSHub 生命周期。
+注册参数：--config 指定服务配置；--relay-config 与 --rsshub-entry 按需提供。
+"""
 
 import argparse
-import inspect
 import json
 import os
 import shutil
 import signal
-import sys
 import threading
 import time
-import concurrent.futures
 from pathlib import Path
 from kernel.process.ServiceLease import ServiceLease
 from kernel.process.ProcessManager import ProcessManager
 from kernel.process.ProcessSpec import ProcessSpec
-from kernel.registry.ServiceCatalog import ServiceCatalog
 
 
 class BackendSupervisor:
-    """一个部署仅一个监督进程，子服务独占自身状态；进程退出按退避重启，不杀端口上的陌生进程。"""
+    """一个部署仅一个监督进程；进程退出按退避重启，不杀端口上的陌生进程。"""
 
     def __init__(self, config, relay_config=None, rsshub_entry=None):
-        """config为业务注册表，relay_config为节点配置，rsshub_entry为部署者已有的RSSHub构建。"""
+        """config 为服务配置路径，relay_config 为节点配置，rsshub_entry 为已构建的 RSSHub 入口。"""
         self.root = Path(__file__).resolve().parent
-        self.registry = ServiceCatalog(config)
+        self.config = Path(config).resolve()
         self.relay = Path(relay_config).resolve() if relay_config else None
         self.rsshub = Path(rsshub_entry).resolve() if rsshub_entry else None
         self.closed = threading.Event()
         self.children = {}
         self.processes = ProcessManager(self.root, log_dir=self.root / "runtime")
-        self.env = {**os.environ, "SYNLOVE_SERVICE_CONFIG": str(self.registry.path.resolve()),
+        self.env = {**os.environ, "SYNLOVE_SERVICE_CONFIG": str(self.config),
                     "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                     # RSSHub 生产构建运行时必须 NODE_ENV=production，否则走 dev 注册表崩溃
                     "NODE_ENV": "production"}
@@ -38,15 +37,8 @@ class BackendSupervisor:
             self.env["PLAYWRIGHT_BROWSERS_PATH"] = os.environ["PLAYWRIGHT_BROWSERS_PATH"]
 
     def commands(self):
-        """无参数；只允许视频与抓取两项迁移期业务、可选RSSHub和出站节点。"""
+        """无参数；仅监督已配置的 RSSHub 和出站节点，插件业务由统一插件服务持有。"""
         jobs = {}
-        from pluginService.service.PluginRuntime import PluginRuntime
-        entry = Path(inspect.getfile(PluginRuntime)).resolve()
-        for name in ("video", "crawler"):
-            cfg = self.registry.get_service(name)
-            jobs[name] = ([sys.executable, str(entry), name, '--data-root', str(self.root),
-                           '--config', str(self.registry.path.resolve()),
-                           "--host", cfg["host"], "--port", str(cfg["port"])], self.root)
         node = shutil.which("node")
         if self.rsshub:
             if not node or not self.rsshub.is_file():
@@ -68,6 +60,8 @@ class BackendSupervisor:
         lease = ServiceLease(runtime / "supervisor.lock").acquire()
         try:
             jobs = self.commands()
+            if not jobs:
+                raise ValueError("没有登记可监督的出站节点或 RSSHub")
             failures = {name: 0 for name in jobs}
             due = {name: 0 for name in jobs}
             while not self.closed.is_set():
@@ -89,22 +83,7 @@ class BackendSupervisor:
                 self.closed.wait(1)
             return 0
         finally:
-            # 先让自己启动的宿主关闭Worker和锁，避免TerminateProcess遗留孙进程。
-            from kernel.transport.ServiceTransport import ServiceTransport
-
-            def stop_service(name):
-                """name为本批次业务；请求固定关闭端点，不寻找或终止其他端口进程。"""
-                child = self.children.get(name)
-                if child is None or child.poll() is not None:
-                    return
-                try:
-                    ServiceTransport({**self.registry.get_service(name), "timeoutSeconds": 5}).request(
-                        "POST", "/shutdown", b"{}")
-                except Exception:
-                    pass
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                list(pool.map(stop_service, ("video", "crawler")))
+            # 只停止本监督进程实际启动的子进程。
             for name in list(self.children):
                 self.processes.stop(name, timeout=10, tree=True)
             lease.close()

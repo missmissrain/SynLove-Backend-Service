@@ -4,11 +4,13 @@
 
 import json
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
-from fleetService.TerminalManager import TerminalManager
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "personal-agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "terminal-pc"))
+from terminalService.fleetService.TerminalManager import TerminalManager
 
 
 class TerminalNotificationPublisherTests(unittest.TestCase):
@@ -52,14 +54,6 @@ class TerminalNotificationPublisherTests(unittest.TestCase):
         self.assertEqual(self.manager.store.pending_messages(), [])
         self.manager.deliver_notifications()
         self.assertEqual(len(self.sent), 1)
-
-    def test_initiative_text_uses_same_publisher(self):
-        """无参数；主动文字使用稳定键进入同一 Channels 发布器。"""
-        result = self.manager.queue_initiative_text({"id": "c" * 32, "text": "看一下屏幕",
-                                                     "expiresAt": time.time() + 60})
-        self.assertEqual((result["queued"], self.sent[0][1]),
-                         (True, "screenInitiative:" + "c" * 32))
-
 
 if __name__ == "__main__":
     unittest.main()

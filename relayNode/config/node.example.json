@@ -13,8 +13,8 @@
   ],
   "workers":{
     "crawlerCenter":{"mode":"synlove-business","baseUrl":"http://127.0.0.1:8792","apiKeyEnv":"SYNLOVE_BUSINESS_API_KEY","timeoutMs":30000},
-    "webCollection":{"mode":"synlove-business","baseUrl":"http://127.0.0.1:8796","apiKeyEnv":"SYNLOVE_BUSINESS_API_KEY","timeoutMs":30000},
+    "webCollection":{"mode":"synlove-plugin","baseUrl":"http://127.0.0.1:8830","apiKeyEnv":"SYNLOVE_PLUGINS_API_KEY","timeoutMs":30000},
     "scheduler":{"mode":"synlove-business","baseUrl":"http://127.0.0.1:8791","apiKeyEnv":"SYNLOVE_BUSINESS_API_KEY","timeoutMs":30000},
-    "video":{"mode":"synlove-business","baseUrl":"http://127.0.0.1:8793","apiKeyEnv":"SYNLOVE_BUSINESS_API_KEY","timeoutMs":30000}
+    "video":{"mode":"synlove-plugin","baseUrl":"http://127.0.0.1:8830","apiKeyEnv":"SYNLOVE_PLUGINS_API_KEY","timeoutMs":30000}
   }
 }

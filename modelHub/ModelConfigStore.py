@@ -3,6 +3,7 @@
 注册参数：root 为后台仓库根；SYNLOVE_MODEL_CONFIG_DIR 可指定隔离配置目录，默认从生产根定位 models/config。
 """
 import json
+import os
 import re
 import shutil
 import threading
@@ -50,13 +51,67 @@ class ModelConfigStore:
                                               ("id", "name", "input", "pricing", "contextWindow")}
                                              for row in item.get("models", [])]})
             return {"default": cfg.get("defaultModel") or {}, "providers": providers}
-    def failover(self):
-        """无参数；返回故障转移开关与候选顺序，不读取运行期推理状态。"""
+
+    def harness_bootstrap(self):
+        """无参数；向本机 Core 返回已登记 provider、默认模型及其托管凭据。"""
         with self.lock:
             cfg = self._read(self._paths()[0])
-            order = (cfg.get("failover") or {}).get("order", [])
-            return {"enabled": (cfg.get("failover") or {}).get("enabled") is not False,
-                    "order": [f'{item.get("provider")}/{item.get("model")}' for item in order],
+            secrets = self._read(self._paths()[1], optional=True)
+            providers = json.loads(json.dumps(cfg.get("providers") or {}, ensure_ascii=False))
+            for name, provider in providers.items():
+                key = ((secrets.get("providers") or {}).get(name) or {}).get("apiKey")
+                if key:
+                    provider["apiKey"] = key
+            default = cfg.get("defaultModel") or {}
+            if default.get("provider") not in providers or not any(
+                    row.get("id") == default.get("model")
+                    for row in providers[default["provider"]].get("models", [])):
+                raise ValueError("默认模型未在 Models 目录登记")
+            tts = dict(cfg.get("tts") or {})
+            for field in ("httpApiKey", "accessToken", "appId"):
+                value = (secrets.get("tts") or {}).get(field)
+                if value:
+                    tts[field] = value
+            return {"providers": providers, "defaultModel": default, "tts": tts}
+    def failover(self):
+        """无参数；返回经过模型目录校验的故障转移候选，不泄露 provider 凭据。"""
+        with self.lock:
+            cfg = self._read(self._paths()[0])
+            settings = cfg.get("failover") or {}
+            providers = cfg.get("providers") or {}
+            secrets = self._read(self._paths()[1], optional=True).get("providers") or {}
+            default = cfg.get("defaultModel") or {}
+            order = settings.get("order") or []
+            candidates = []
+            def add(row):
+                """row 为候选 provider/model；只保留已登记模型并按首次出现去重。"""
+                name, model = row.get("provider"), row.get("model")
+                if not isinstance(name, str) or not isinstance(model, str):
+                    return
+                provider = providers.get(name) or {}
+                if (name and model and any(item.get("id") == model for item in provider.get("models", []))
+                        and {"provider": name, "model": model} not in candidates):
+                    candidates.append({"provider": name, "model": model})
+            if order:
+                for row in order:
+                    if isinstance(row, dict):
+                        add(row)
+            if not candidates:
+                add(default)
+                for name, provider in providers.items():
+                    if name == "gemma-local":
+                        continue
+                    key = os.environ.get(provider.get("apiKeyEnv") or "") or \
+                          (secrets.get(name) or {}).get("apiKey")
+                    if key:
+                        for item in provider.get("models", []):
+                            add({"provider": name, "model": item.get("id")})
+            cooldown = settings.get("cooldownMs")
+            if not isinstance(cooldown, (int, float)) or isinstance(cooldown, bool) or cooldown <= 0:
+                cooldown = 3600000
+            return {"enabled": settings.get("enabled") is not False,
+                    "order": [f'{item["provider"]}/{item["model"]}' for item in candidates],
+                    "candidates": candidates, "cooldownMs": cooldown,
                     "default": cfg.get("defaultModel")}
     def set_default(self, body):
         """body 含 provider/model；验证登记后设置默认模型并保留备份。"""

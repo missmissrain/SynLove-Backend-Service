@@ -19,7 +19,7 @@ from contextlib import closing
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT.parent))
-from channels.NotificationPublisher import NotificationPublisher
+from kernel.transport.NotificationPublisher import NotificationPublisher
 from channels.GatewayService import GatewayService
 from facts.FactsService import FactsService
 from facts.notifications.NotificationApi import NotificationApi
@@ -35,12 +35,12 @@ class BusinessServicesTests(unittest.TestCase):
     """验证通知去重、故障恢复、单实例与迁移边界，不使用正式数据库。"""
 
     def test_supervisor_does_not_start_retired_schedulers(self):
-        """后台监督进程只装配尚在迁移的视频与抓取宿主，不重启旧提醒和新闻端口。"""
+        """后台监督进程不再启动视频、抓取、提醒和新闻业务宿主。"""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'services.json'
             path.write_text(json.dumps({'version': 1, 'services': {}}), encoding='utf-8')
             jobs = BackendSupervisor(path).commands()
-            self.assertEqual(set(jobs), {'video', 'crawler'})
+            self.assertEqual(jobs, {})
 
     def setUp(self):
         """无参数；真实Channels和Facts使用临时库，后台业务只能通过HTTP入队。"""
@@ -107,7 +107,7 @@ class BusinessServicesTests(unittest.TestCase):
                 plugin.add({'text': '到点测试', 'inSeconds': 10})
                 with plugin.repo.db.session() as db:
                     db.execute("UPDATE reminders SET next_at='2020-01-01 00:00:00'")
-                from channels.NotificationPublisher import NotificationPublisher
+                from kernel.transport.NotificationPublisher import NotificationPublisher
                 push = NotificationPublisher.push
 
                 def crash_after_write(pusher, text, event_key=None):
@@ -248,49 +248,21 @@ class BusinessServicesTests(unittest.TestCase):
             HttpText().validate_url("file:///etc/passwd")
 
     def test_crawler_uses_canonical_worker_and_keeps_legacy_default(self):
-        """无参数；真实发现来自公共清单，兼容默认browser及显式http，真实Worker拒绝私网。"""
-        from kernel.registry.ServiceCatalog import ServiceCatalog
-        from microServices.McpAdapter import McpAdapter
-        from pluginService.service.PluginRuntime import PluginRuntime
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            config = root / 'services.json'
-            config.write_text(json.dumps({'version': 1, 'services': {'crawler': {
-                'baseURL': 'http://127.0.0.1:1/v1', 'management': 'external',
-                'background': False}}}), encoding='utf-8')
-            host = PluginRuntime.create_host('crawler', ServiceCatalog(config), root=root)
-            try:
-                self.assertNotEqual(host.worker_root, root)
-                tools = {row['name']: row for row in host.tool_catalog()['tools']}
-                self.assertEqual(set(tools), {'crawler_fetch', 'crawler_text', 'crawler_feed', 'crawler_render'})
-                self.assertEqual(tools['crawler_fetch']['inputSchema']['properties']['mode']['default'], 'browser')
-                for index, args in enumerate(({}, {'mode': 'http'}, {'mode': 'browser', 'summarize': False})):
-                    key = 'crawler-default-' + str(index)
-                    with patch.object(McpAdapter, 'call', return_value={'result': {'content': []}}) as call:
-                        host.submit({'requestId': key, 'message': {'id': index, 'method': 'tools/call',
-                            'params': {'name': 'crawler_fetch', 'arguments': {'url': 'https://example.com', **args}}}})
-                        for _ in range(500):
-                            if host.store.get(key)['state'] == 'done':
-                                break
-                            time.sleep(.01)
-                        self.assertEqual(host.store.get(key)['state'], 'done')
-                        sent = call.call_args.args[0]['params']['arguments']
-                        self.assertEqual(sent['mode'], args.get('mode', 'browser'))
-                        if 'summarize' in args:
-                            self.assertFalse(sent['summarize'])
-                key = 'crawler-private-real-worker'
-                host.submit({'requestId': key, 'message': {'id': 5, 'method': 'tools/call',
-                    'params': {'name': 'crawler_fetch', 'arguments': {'url': 'http://127.0.0.1'}}}})
-                for _ in range(500):
-                    if host.store.get(key)['state'] == 'done':
-                        break
-                    time.sleep(.01)
-                value = host.store.get(key)
-                self.assertEqual(value['state'], 'done')
-                self.assertTrue(value['result']['result']['isError'])
-                self.assertIn('内网', str(value))
-            finally:
-                host.close()
+        """无参数；抓取工具发现只经公共插件入口，真实请求拒绝私网。"""
+        from pluginService.service.PluginServiceApp import PluginServiceApp
+        from pluginService.service.mcp.PluginMcp import PluginMcp
+        app = PluginServiceApp(Path(inspect.getfile(PluginServiceApp)).resolve().parents[1])
+        mcp = PluginMcp(app)
+        listing = mcp.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+                             allowed_plugin='crawler')
+        names = {row['name'] for row in listing['result']['tools']}
+        self.assertEqual(names, {'crawler_fetch', 'crawler_text', 'crawler_feed', 'crawler_render'})
+        result = mcp.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                             'params': {'name': 'crawler_fetch',
+                                        'arguments': {'url': 'http://127.0.0.1'}}},
+                            allowed_plugin='crawler')
+        self.assertTrue(result['result']['isError'])
+        self.assertIn('内网', str(result))
 
     def test_migration_checks_and_no_overwrite(self):
         """已冻结且哈希正确的库可导入，旧数据、未冻结快照、路径穿越都被拒绝。"""

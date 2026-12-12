@@ -40,7 +40,7 @@
 - 空闲软卸载、显存阈值控制、失败分类
 - 与云端 provider 组成故障转移链
 
-## 设备管理 fleetService（17864）
+## 设备管理（17864，由 personal-agent/terminalService 持有）
 
 - 安卓配对接口 `/v1/pair` 生成二维码；运行环境需安装主仓 `requirements.txt` 中的 `qrcode==8.2`。
 - 设备登记、心跳、能力表、在线状态
@@ -48,7 +48,7 @@
 - 语音信箱：离线暂存、上线投递
 - 播放路由：选目标设备、播放前复核
 - 媒体直传：`file.stream` 推送音频 / 视频 / 图片
-- 进程由 `personal-agent` 的 CoreService 托管，代码归属本库
+- 独立终端进程由 `personal-agent/terminalService` 托管，设备管理源码已迁出本库
 
 ## 业务运行时（8791 起）
 
@@ -71,7 +71,6 @@
 | `synlove-tts/` | TTS 服务与权重加载 |
 | `synlove-asr/` | ASR 服务 |
 | `synlove-gemma/` | 本地 LLM 代理 |
-| `fleetService/` | 设备管理、指令、语音信箱、播放路由 |
 | `businessRuntime/` | 部署、数据与监督入口；四业务由规范PluginRuntime装配，共享宿主/HTTP |
 | `relayNode/` | 出站中继节点（TypeScript） |
 | `deploy/` | 启动脚本与部署说明 |
@@ -83,8 +82,12 @@
 python -m modelHub.runModelHub --root . --host 127.0.0.1 --port 8810 \
   --config config/modelHub.server.json
 
-python services/breezeTtsService.py --port 7862 --device int8
+python synlove-tts/services/breezeTtsService.py --port 7862 --device int8
 ```
+
+ModelHub 的离线加载入口使用 `config/modelHub.json` 中的受管启动声明。需在服务进程环境中为所需模型配置 `SYNLOVE_TTS_PYTHON`、`SYNLOVE_ASR_PYTHON` 或 `SYNLOVE_LLM_PYTHON`，指向已安装依赖的解释器；LLM 还需通过 `SYNLOVE_AGENT_ROOT` 提供共享内核路径。流式 ASR 另需 `SYNLOVE_STREAMING_ASR_PYTHON` 与 `SYNLOVE_STREAMING_ASR_MODEL_DIR`，解释器依赖见 `modelHub/StreamingAsrRequirements.txt`。模型服务已在线时只复用健康接口，不重复启动。
+
+首次安装从后台仓运行 `python -m modelHub.RunModelService asr|tts|llm --plan` 查看固定清单；安装前将 `SYNLOVE_AGENT_ROOT` 指向同版本主仓。`--download-model` 才会下载 TTS 或 Gemma 权重。音乐 API 的安装入口位于主仓音乐插件。
 
 ## 配置
 

@@ -21,7 +21,7 @@ import os
 import sys
 import threading
 import time
-from http.server import ThreadingHTTPServer
+from kernel.transport.BoundedHttpServer import BoundedHttpServer
 from pathlib import Path
 if __package__:
     from .AudioHttp import AudioHttp
@@ -228,7 +228,7 @@ def main(argv):
     from gpuRuntime.GpuCoordinator import GpuCoordinator
     from gpuRuntime.AsrResidency import AsrResidency
     Handler.residency = AsrResidency(_state, _request_lock, GpuCoordinator(root, "asr"))
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server = BoundedHttpServer((args.host, args.port), Handler)
     server.timeout = 60
     log(f"whisper 服务启动：端口 {args.port} 模型 {args.model} device={args.device} "
         f"统一串行，保温{Handler.residency.coordinator.idle_seconds}s后软卸载")

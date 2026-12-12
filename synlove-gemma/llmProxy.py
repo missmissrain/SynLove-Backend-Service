@@ -12,7 +12,7 @@
 - 支持流式响应（chunked 逐块透传）；
 - 请求体上限 32MB，超限返回 413；上游不可达返回 502。
 
-用法：python llmProxy.py --listen-port 8080 --upstream 127.0.0.1:8180
+用法：python llmProxy.py --listen-port 8080 --upstream <已登记的回环上游地址>
 """
 import argparse
 import contextlib
@@ -21,7 +21,8 @@ import json
 import os
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from kernel.transport.BoundedHttpServer import BoundedHttpServer
 from kernel.transport.BinaryHttpClient import BinaryHttpClient
 
 MAX_BODY = 32 * 1024 * 1024  # 请求体上限：32MB，足够容纳多张 base64 图片
@@ -49,7 +50,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
     """逐请求转发处理器：/v1/chat/completions 重排，其余路径原样透传。"""
 
     protocol_version = "HTTP/1.1"
-    upstream = "http://127.0.0.1:8180"  # 由 main() 覆写
+    upstream = None  # 必须由启动器显式注入
     runtime = None
     token_env = "SYNLOVE_LLM_API_KEY"
     model_alias = "gemma-4-E4B-it-Q4_K_M"
@@ -72,7 +73,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
             return self._reply_json(403, {"error": {"message": "local endpoint only"}})
         if self.runtime is not None:
             if route in ("/health", "/healthz", "/internal/gpu/status") and method == "GET":
-                return self._reply_json(200, {"status": "ok", **self.runtime.status()})
+                return self._reply_json(200, {"status": "ok", "service": "llm", "protocol": 1,
+                                              **self.runtime.status()})
             if route == "/internal/gpu/unload" and method == "POST":
                 released = self.runtime.unload_idle()
                 return self._reply_json(200 if released else 409, {"ok": released, **{
@@ -185,11 +187,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="SynLove LLM 修正代理")
     parser.add_argument("--listen-port", type=int, default=8080, help="对外监听端口")
     parser.add_argument("--listen-host", default="0.0.0.0", help="对外监听地址")
-    parser.add_argument("--upstream", default="127.0.0.1:8180", help="llama-server 回环地址")
+    parser.add_argument("--upstream", required=True, help="llama-server 回环地址")
     args = parser.parse_args(argv)
 
     ProxyHandler.upstream = f"http://{args.upstream}"
-    server = ThreadingHTTPServer((args.listen_host, args.listen_port), ProxyHandler)
+    server = BoundedHttpServer((args.listen_host, args.listen_port), ProxyHandler)
     server.daemon_threads = True
     print(f"[{time.strftime('%F %T')}] llmProxy 就绪："
           f"{args.listen_host}:{args.listen_port} -> {args.upstream}", flush=True)

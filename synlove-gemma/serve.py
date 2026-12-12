@@ -189,7 +189,7 @@ def main(argv=None):
     from gpuRuntime.LlmRuntime import LlmRuntime
     from llmProxy import ProxyHandler
     from gpuRuntime.CloudFallback import CloudFallback
-    from http.server import ThreadingHTTPServer
+    from kernel.transport.BoundedHttpServer import BoundedHttpServer
 
     coordinator = GpuCoordinator(ROOT.parent, "llm")
     args.sleep_idle = -1  # 当前llama用-1禁用内部休眠；0是无效值。
@@ -200,7 +200,7 @@ def main(argv=None):
     ProxyHandler.token_env = args.api_key_env
     ProxyHandler.model_alias = args.alias
     ProxyHandler.upstream = f"http://127.0.0.1:{args.internal_port}"
-    server = ThreadingHTTPServer((args.host, args.port), ProxyHandler)
+    server = BoundedHttpServer((args.host, args.port), ProxyHandler)
     server.daemon_threads = True
     log(f"LLM API就绪，模型按需加载，空闲{coordinator.idle_seconds}秒软卸载")
     try:

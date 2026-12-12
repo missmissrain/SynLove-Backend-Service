@@ -1,0 +1,27 @@
+{
+  "services": {
+    "asr": {
+      "python": [3, 9],
+      "requirements": ["faster-whisper==1.2.1"],
+      "script": "synlove-asr/services/whisperService.py",
+      "port": 8081
+    },
+    "tts": {
+      "python": [3, 12],
+      "requirements": ["torch==2.9.1", "torchaudio==2.9.1", "qwen-tts==0.1.1", "transformers==4.57.3", "huggingface-hub>=0.34", "numpy>=2.0", "soundfile>=0.13"],
+      "repo": "https://github.com/breezeblue-ai/breeze-tts.git",
+      "ref": "6eba901d1845353802652c708a4740fdfc5baa75",
+      "directory": "synlove-tts/vendor/breeze-tts",
+      "script": "synlove-tts/services/breezeTtsService.py",
+      "port": 7862
+    },
+    "llm": {
+      "python": [3, 9],
+      "requirements": [],
+      "downloadScript": "synlove-gemma/downloadGemmaModel.py",
+      "script": "synlove-gemma/serve.py",
+      "model": "synlove-gemma/model/gemma-4-E4B-it-Q4_K_M.gguf",
+      "port": 8080
+    }
+  }
+}

@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT.parent / "personal-agent"))
+sys.path.insert(0, str(Path(os.environ.get("SYNLOVE_AGENT_ROOT") or
+                            (ROOT.parent / "personal-agent")).resolve()))
 try:
     from services.LogBus import bind as bind_log
 except ImportError:  # 日志库缺失不阻止模型服务启动，但要在标准错误留痕

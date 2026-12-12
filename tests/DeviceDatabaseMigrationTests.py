@@ -10,7 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fleetService.DeviceDatabaseMigration import DeviceDatabaseMigration
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "personal-agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "terminal-pc"))
+from terminalService.fleetService.DeviceDatabaseMigration import DeviceDatabaseMigration
 
 
 class DeviceDatabaseMigrationTests(unittest.TestCase):

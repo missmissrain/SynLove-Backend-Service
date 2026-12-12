@@ -5,7 +5,10 @@
 import tempfile
 import unittest
 from pathlib import Path
-from fleetService.DeviceStore import DeviceStore
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "personal-agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "terminal-pc"))
+from terminalService.fleetService.DeviceStore import DeviceStore
 
 
 class DeviceIdentityTests(unittest.TestCase):

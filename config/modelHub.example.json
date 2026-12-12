@@ -18,5 +18,17 @@
       "workbuddy": {"baseURL": "http://127.0.0.1:3425/v1", "api": "chat"}
     }
   },
-  "models": []
+  "models": [
+    {
+      "name": "asr-streaming",
+      "displayName": "Streaming ASR",
+      "service": "asr-streaming",
+      "expectedService": "asr-streaming",
+      "enabled": true,
+      "gpuManaged": false,
+      "healthUrl": "http://127.0.0.1:10095/health",
+      "launch": {"pythonEnv": "SYNLOVE_STREAMING_ASR_PYTHON", "script": "modelHub/RunStreamingAsr.py", "args": ["--port", "10095"], "startupSeconds": 60},
+      "weightPaths": []
+    }
+  ]
 }

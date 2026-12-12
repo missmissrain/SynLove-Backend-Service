@@ -13,7 +13,8 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from kernel.transport.BoundedHttpServer import BoundedHttpServer
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,9 @@ from .GpuInspector import GpuInspector
 from .ModelLease import ModelLease
 from .ModelRegistry import ModelRegistry
 from .ModelConfigStore import ModelConfigStore
+from .ModelBackendCredential import ModelBackendCredential
 from .ModelInferenceRouter import ModelInferenceRouter
+from .ModelProcessLauncher import ModelProcessLauncher
 from gpuRuntime.MemoryInspector import MemoryInspector
 from gpuRuntime.SchedulerState import SchedulerState
 from kernel.transport.HttpJson import JsonHttpClient
@@ -36,7 +39,9 @@ class ModelHubService:
         self.root = Path(root).resolve()
         self.registry = ModelRegistry(self.root, config_path)
         self.config_store = ModelConfigStore(self.root)
+        self.backend_credential = ModelBackendCredential(self.root, self.config_store.lock)
         self.inference = ModelInferenceRouter(self.config_store)
+        self.launcher = ModelProcessLauncher(self.root)
         self.secret_values = self._read_secret_env()
         runtime = self.root / "runtime" / "modelHub"
         self.inspector = GpuInspector()
@@ -104,7 +109,10 @@ class ModelHubService:
         result["loaded"] = False
         if health:
             reply = self._request_json(str(health), token_env=str(item.get("tokenEnv", "")))
-            result["serviceOnline"] = 200 <= int(reply.get("httpStatus", 0)) < 500 and reply.get("ok", True) is not False
+            identified = (not item.get("expectedService") or
+                          (reply.get("service") == item["expectedService"] and reply.get("protocol") == 1))
+            result["serviceOnline"] = (200 <= int(reply.get("httpStatus", 0)) < 300 and
+                                       reply.get("ok", True) is not False and identified)
             result["loaded"] = bool(reply.get("loaded") or reply.get("runtimeLoaded") or reply.get("modelLoaded"))
             result["health"] = {key: value for key, value in reply.items() if key not in {"authorization", "token"}}
         return result
@@ -168,12 +176,36 @@ class ModelHubService:
             return {"ok": False, "error": "模型未登记"}
         if not item.get("enabled", True):
             return {"ok": False, "error": "模型已禁用"}
+        if not item.get("healthUrl"):
+            return {"ok": False, "error": "模型未配置健康接口"}
         url = item.get("loadUrl")
         if url:
             with self.operation_lock:
                 reply = self._request_json(str(url), "POST", str(item.get("tokenEnv", "")), timeout=30)
             return {"ok": bool(reply.get("ok")), "model": name, "reply": reply}
         state = self.model_status(item)
+        if not state.get("serviceOnline"):
+            if int((state.get("health") or {}).get("httpStatus", 0)) != 0:
+                return {"ok": False, "model": name, "error": "模型健康端口有响应但身份或鉴权未通过"}
+            with self.operation_lock:
+                state = self.model_status(item)
+                if not state.get("serviceOnline"):
+                    if int((state.get("health") or {}).get("httpStatus", 0)) != 0:
+                        return {"ok": False, "model": name, "error": "模型健康端口有响应但身份或鉴权未通过"}
+                    started = self.launcher.start(item)
+                    if not started.get("ok"):
+                        return {"ok": False, "model": name, **started}
+                    while time.monotonic() < started["deadline"]:
+                        state = self.model_status(item)
+                        if state.get("serviceOnline"):
+                            break
+                        if not self.launcher.status(str(item["name"]))["running"]:
+                            return {"ok": False, "model": name,
+                                    "error": "受管模型进程在健康检查前退出"}
+                        time.sleep(0.2)
+                    if not state.get("serviceOnline"):
+                        self.launcher.stop(str(item["name"]))
+                        return {"ok": False, "model": name, "error": "受管模型启动超时"}
         return {
             "ok": bool(item.get("enabled", True) and state.get("serviceOnline")),
             "model": name,
@@ -198,6 +230,17 @@ class ModelHubService:
             result.setdefault("model", item.get("name"))
             records.append(result)
         return {"ok": all(item.get("ok") for item in records), "target": target, "released": records}
+
+    def shutdown(self) -> dict[str, Any]:
+        """无参数；停止本实例持有的模型子进程，供受管服务安全关闭。"""
+        stopped = []
+        with self.operation_lock:
+            for item in self.registry.models():
+                name = str(item.get("name") or "")
+                if name and self.launcher.status(name).get("running"):
+                    self.launcher.stop(name)
+                    stopped.append(name)
+        return {"ok": True, "service": "modelhub", "stoppedModels": stopped}
 
     def health(self) -> dict[str, Any]:
         """无参数；返回不触发模型加载的轻量健康结果。"""
@@ -226,6 +269,7 @@ class ModelHubHandler(BaseHTTPRequestHandler):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -246,12 +290,20 @@ class ModelHubHandler(BaseHTTPRequestHandler):
         if route == "/v1/readiness":
             service = self.path.split("service=", 1)[1].split("&", 1)[0] if "service=" in self.path else ""
             return self._reply(200, self.hub.readiness(service))
-        if route in ("/v1/config/models", "/v1/config/failover"):
+        if route == "/v1/config/backend-credential":
+            if not self._local_config_request():
+                return self._reply(403, {"ok": False, "error": "后台凭据仅开放本机"})
+            try:
+                return self._reply(200, self.hub.backend_credential.current())
+            except (OSError, ValueError) as error:
+                return self._reply(503, {"ok": False, "error": type(error).__name__})
+        if route in ("/v1/config/models", "/v1/config/failover", "/v1/config/harness-bootstrap"):
             if not self._local_config_request():
                 return self._reply(403, {"ok": False, "error": "模型配置仅开放本机"})
             try:
-                value = (self.hub.config_store.models() if route.endswith("models") else
-                         self.hub.config_store.failover())
+                value = ({"/v1/config/models": self.hub.config_store.models,
+                          "/v1/config/failover": self.hub.config_store.failover,
+                          "/v1/config/harness-bootstrap": self.hub.config_store.harness_bootstrap}[route]())
                 return self._reply(200, value)
             except (OSError, ValueError) as error:
                 return self._reply(503, {"ok": False, "error": type(error).__name__})
@@ -283,6 +335,15 @@ class ModelHubHandler(BaseHTTPRequestHandler):
                 return self._reply(400, {"ok": False, "error": str(error)[:160]})
             except (OSError, KeyError, TypeError, IndexError) as error:
                 return self._reply(502, {"ok": False, "error": type(error).__name__})
+        if route == "/v1/config/backend-credential":
+            if not self._local_config_request():
+                return self._reply(403, {"ok": False, "error": "后台凭据仅开放本机"})
+            try:
+                return self._reply(200, self.hub.backend_credential.update(payload))
+            except ValueError as error:
+                return self._reply(400, {"ok": False, "error": str(error)[:160]})
+            except OSError as error:
+                return self._reply(503, {"ok": False, "error": type(error).__name__})
         if route in ("/v1/config/default", "/v1/config/context-window", "/v1/config/models"):
             if not self._local_config_request():
                 return self._reply(403, {"ok": False, "error": "模型配置仅开放本机"})
@@ -311,6 +372,13 @@ class ModelHubHandler(BaseHTTPRequestHandler):
         if route == "/v1/gpu/reload":
             self.hub.registry.reload()
             return self._reply(200, {"ok": True, "models": self.hub.registry.inventory()})
+        if route == "/shutdown":
+            if not self._local_config_request():
+                return self._reply(403, {"ok": False, "error": "仅允许本机关闭 ModelHub"})
+            result = self.hub.shutdown()
+            self._reply(200, result)
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
         return self._reply(404, {"ok": False, "error": "route not found"})
 
     def do_PUT(self) -> None:
@@ -332,7 +400,7 @@ def run_model_hub(root: str, host: str = "127.0.0.1", port: int = 8798, config_p
     """root 为后台仓库根目录，host/port 为管理接口监听地址，config_path 为登记表路径。"""
     hub = ModelHubService(root, config_path)
     ModelHubHandler.hub = hub
-    server = ThreadingHTTPServer((host, port), ModelHubHandler)
+    server = BoundedHttpServer((host, port), ModelHubHandler)
     server.daemon_threads = True
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ModelHub 就绪：{host}:{port}", flush=True)
     try:

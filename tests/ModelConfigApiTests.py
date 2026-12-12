@@ -90,6 +90,26 @@ class ModelConfigApiTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/config/models")[1]["providers"][0]
                          ["models"][0]["contextWindow"], 32000)
 
+    def test_harness_bootstrap_is_local_and_preserves_model_identity(self):
+        """本机 Core 可取已登记 provider 凭据，跨源请求被拒绝。"""
+        config_path = self.config / "modelConfig.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["tts"] = {"httpApiKeyEnv": "SYNLOVE_TTS_API_KEY"}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        secret_path = self.config / "secrets.json"
+        secrets = json.loads(secret_path.read_text(encoding="utf-8"))
+        secrets["tts"] = {"httpApiKey": "fixture-tts-key"}
+        secret_path.write_text(json.dumps(secrets), encoding="utf-8")
+        status, value = self.request("GET", "/v1/config/harness-bootstrap")
+        self.assertEqual(status, 200)
+        self.assertEqual(value["defaultModel"], {"provider": "fixture", "model": "alpha"})
+        self.assertEqual(value["providers"]["fixture"]["apiKey"], "old-fixture-key")
+        self.assertEqual(value["tts"]["httpApiKey"], "fixture-tts-key")
+        self.assertNotIn("weixin", value)
+        self.assertNotIn("other-owner-token", json.dumps(value))
+        self.assertEqual(self.request("GET", "/v1/config/harness-bootstrap", headers={
+            "Origin": "https://elsewhere.example"})[0], 403)
+
     def test_add_provider_preserves_other_secrets_and_rolls_back_on_failure(self):
         """新 provider 分文件保存；密钥写失败时定义文件恢复。"""
         body = {"provider": "second", "model": "beta", "baseURL": "https://second.example/v1",
@@ -186,6 +206,8 @@ class ModelConfigApiTests(unittest.TestCase):
             self.assertEqual(self.request("POST", "/v1/config/infer", body)[0], 200)
             self.assertEqual(ModelInferenceUpstream.received[-1]["path"], "/v1/chat/completions")
             cfg["failover"]["order"] = [{"provider": "fixture", "model": "beta"}]
+            cfg["providers"]["fixture"]["models"].append(
+                {"id": "beta", "name": "Beta", "input": ["text"]})
             path.write_text(json.dumps(cfg), encoding="utf-8")
             ModelInferenceUpstream.fail_models = {"alpha"}
             start = len(ModelInferenceUpstream.received)
@@ -208,7 +230,24 @@ class ModelConfigApiTests(unittest.TestCase):
         catalog["services"]["modelhub"]["baseURL"] = self.base
         service.write_text(json.dumps(catalog), encoding="utf-8")
         script = """
-import { server } from './console/server.mjs'
+import { createServer } from 'node:http'
+const catalog = JSON.parse(process.env.SYNLOVE_FIXTURE_CATALOG)
+const core = createServer((req, res) => {
+  res.setHeader('Content-Type', 'application/json')
+  const path = new URL(req.url, 'http://127.0.0.1').pathname
+  const body = path === '/v1/core/service-directory'
+    ? { ok: true, service: 'core', protocol: 1, services: catalog.services }
+    : path === '/v1/core/tool-inventory'
+      ? { ok: true, service: 'core', protocol: 1, catalog: { packages: {}, tools: {} }, own: { packages: {}, tools: {} }, installed: [] }
+      : { ok: true, exists: false, path: 'fixture', text: '', sha256: '', preset: 'fixture' }
+  res.end(JSON.stringify(body))
+})
+await new Promise(resolve => core.listen(0, '127.0.0.1', resolve))
+const coreUrl = `http://127.0.0.1:${core.address().port}`
+process.env.SYNLOVE_CORE_BASE_URL = coreUrl + '/v1'
+process.env.SYNLOVE_CORE_WEBURL = coreUrl
+const { server, initialize_console } = await import('./console/server.mjs')
+await initialize_console()
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const url = `http://127.0.0.1:${server.address().port}`
 async function call(path, body) {
@@ -230,10 +269,12 @@ try {
   console.log(JSON.stringify({ before, window, added, selected, after, toolsStatus: tools.status }))
 } finally {
   await new Promise(resolve => server.close(resolve))
+  await new Promise(resolve => core.close(resolve))
 }
 """
         result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=root,
-                                env={**os.environ, "SYNLOVE_SERVICE_CONFIG": str(service)},
+                                env={**os.environ, "SYNLOVE_SERVICE_CONFIG": str(service),
+                                     "SYNLOVE_FIXTURE_CATALOG": json.dumps(catalog)},
                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout.strip().splitlines()[-1])

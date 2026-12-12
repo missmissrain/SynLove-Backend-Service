@@ -13,14 +13,17 @@
       "name": "llm-gemma",
       "displayName": "Gemma 本地大模型",
       "service": "llm",
+      "expectedService": "llm",
       "enabled": true,
       "gpuManaged": true,
       "releasePriority": 10,
       "healthUrl": "http://127.0.0.1:8080/health",
+      "launch": {"pythonEnv": "SYNLOVE_LLM_PYTHON", "script": "synlove-gemma/serve.py", "args": ["--port", "8080", "--model", "{model}"], "modelPaths": ["synlove-gemma/model/gemma-4-E4B-it-Q4_K_M.gguf", "../personal-agent/gemma/model/gemma-4-E4B-it-Q4_K_M.gguf"], "startupSeconds": 30},
       "unloadUrl": "http://127.0.0.1:8080/internal/gpu/unload",
       "tokenEnv": "SYNLOVE_LLM_API_KEY",
       "estimatedVramMiB": 5000,
       "weightPaths": [
+        "synlove-gemma/model/*.gguf",
         "../personal-agent/gemma/model/*.gguf",
         "../personal-agent/gemma/model/*.safetensors"
       ]
@@ -29,14 +32,18 @@
       "name": "tts-breeze",
       "displayName": "Breeze TTS",
       "service": "tts",
+      "expectedService": "tts",
       "enabled": true,
       "gpuManaged": true,
       "releasePriority": 20,
       "healthUrl": "http://127.0.0.1:7862/health",
+      "launch": {"pythonEnv": "SYNLOVE_TTS_PYTHON", "script": "synlove-tts/services/breezeTtsService.py", "args": ["--port", "7862", "--ckpt", "{model}"], "modelPaths": ["synlove-tts/models/breezeTts2", "../personal-agent/models/breezeTts2"], "startupSeconds": 45},
       "unloadUrl": "http://127.0.0.1:7862/internal/gpu/unload",
       "tokenEnv": "SYNLOVE_TTS_API_KEY",
       "estimatedVramMiB": 4200,
       "weightPaths": [
+        "synlove-tts/models/breezeTts2-int8/*.safetensors",
+        "synlove-tts/models/breezeTts2/*.safetensors",
         "../personal-agent/models/breezeTts2-int8/*.safetensors",
         "../personal-agent/models/breezeTts2/*.safetensors"
       ]
@@ -45,14 +52,29 @@
       "name": "asr-whisper",
       "displayName": "Whisper ASR",
       "service": "asr",
+      "expectedService": "asr",
       "enabled": true,
       "gpuManaged": false,
       "releasePriority": 40,
       "healthUrl": "http://127.0.0.1:8081/health",
+      "launch": {"pythonEnv": "SYNLOVE_ASR_PYTHON", "script": "synlove-asr/services/whisperService.py", "args": ["--port", "8081"], "startupSeconds": 30},
       "estimatedVramMiB": 0,
       "weightPaths": [
         "${USERPROFILE}/.cache/huggingface/hub/models--Systran--faster-whisper-small/blobs/*"
       ]
+    },
+    {
+      "name": "asr-streaming",
+      "displayName": "Streaming ASR",
+      "service": "asr-streaming",
+      "expectedService": "asr-streaming",
+      "enabled": true,
+      "gpuManaged": false,
+      "releasePriority": 41,
+      "healthUrl": "http://127.0.0.1:10095/health",
+      "launch": {"pythonEnv": "SYNLOVE_STREAMING_ASR_PYTHON", "script": "modelHub/RunStreamingAsr.py", "args": ["--port", "10095"], "startupSeconds": 60},
+      "estimatedVramMiB": 0,
+      "weightPaths": []
     },
     {
       "name": "audio-ace-step",
