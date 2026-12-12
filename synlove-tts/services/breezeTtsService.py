@@ -583,6 +583,11 @@ class Handler(AudioHttp):
             os._exit(0)
         if route not in ("/speak", "/v1/audio/speech", "/audio/speech"):
             return self._reply(404, {"ok": False, "error": "unknown path"})
+        if self.request_lock.locked():
+            self.close_connection = True
+            self._reply(429, {"ok": False, "error": "busy"})
+            self.discard_rejected_body()
+            return
         try:
             _state["diagnostics"].write_event(
                 "request_received", taskId=self.headers.get("X-Request-ID", ""),

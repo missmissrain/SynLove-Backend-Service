@@ -209,7 +209,7 @@ export function load_hub_config(file: string | null = path.join(project_root(), 
 export function load_node_config(file: string | null = path.join(project_root(), 'config', 'node.json')): node_config {
   const base = project_root();
   const raw = file && fs.existsSync(file) ? expand_env(read_json_file(file)) : {};
-  const capabilities = Array.isArray(raw.capabilities) && raw.capabilities.length
+  const capabilities: node_config['capabilities'] = Array.isArray(raw.capabilities) && raw.capabilities.length
     ? raw.capabilities.map((item: any) => ({
       name: String(item.name),
       priority: Number.isFinite(item.priority) ? Number(item.priority) : 1,
@@ -231,14 +231,33 @@ export function load_node_config(file: string | null = path.join(project_root(),
     };
   }
 
-  // 节点可独立部署；只有显式指定注册表时才共享配置。
+  // 模型与插件能力必须使用统一服务目录；配置文件只保存 Hub 身份和能力声明。
   const service_file = process.env.SYNLOVE_SERVICE_CONFIG || raw.serviceConfigFile;
-  if (service_file) {
+  const model_caps = ['chat', 'tts', 'asr'];
+  const plugin_caps = ['webCollection', 'video'];
+  const needs_catalog = capabilities.some(cap => [...model_caps, ...plugin_caps].includes(cap.name));
+  if (needs_catalog && !service_file)
+    throw new Error('模型和插件节点必须登记 SYNLOVE_SERVICE_CONFIG 统一服务目录');
+  if (service_file && needs_catalog) {
+    for (const cap of capabilities) {
+      if (![...model_caps, ...plugin_caps].includes(cap.name)) continue;
+      const raw_worker = raw.workers?.[cap.name];
+      if (!raw_worker || typeof raw_worker !== 'object' || Array.isArray(raw_worker))
+        throw new Error(`${cap.name} 缺少节点 worker 声明`);
+      const catalog_fields = model_caps.includes(cap.name)
+        ? ['baseUrl', 'model', 'timeoutMs', 'voice', 'format', 'apiKeyEnv']
+        : ['baseUrl', 'model', 'timeoutMs', 'voice', 'format'];
+      for (const field of catalog_fields) {
+        if (Object.prototype.hasOwnProperty.call(raw_worker, field))
+          throw new Error(`${cap.name}.${field} 只能登记在统一服务目录`);
+      }
+    }
     const registry = read_json_file(resolve_path(base, String(service_file)));
     if (registry.version !== 1) throw new Error('serviceConfig.version 必须是 1');
     for (const [name, service] of Object.entries({ chat: 'llm', tts: 'tts', asr: 'asr' })) {
       const item = registry.services?.[service];
-      if (!item || !workers[name]) continue;
+      if (!workers[name]) continue;
+      if (!item) throw new Error(`模型节点缺少 ${service} 的服务目录登记`);
       if (typeof item.model !== 'string' || !item.model.trim() ||
           !Number.isFinite(item.timeoutSeconds) || item.timeoutSeconds <= 0 || item.timeoutSeconds > 3600) {
         throw new Error(`${service} 的 model 或 timeoutSeconds 无效`);
@@ -251,11 +270,28 @@ export function load_node_config(file: string | null = path.join(project_root(),
       }
       workers[name] = {
         ...workers[name], mode: 'openai', baseUrl: String(url).replace(/\/+$/, ''),
-        model: item.model, apiKeyEnv: item.apiKeyEnv,
+        model: item.model, apiKeyEnv: item.apiKeyEnv || `${prefix}_API_KEY`,
         timeoutMs: Number(item.timeoutSeconds) * 1000,
         ...(item.format ? { format: item.format } : {}),
         ...(item.voice ? { voice: item.voice } : {}),
       };
+    }
+    if (capabilities.some(cap => plugin_caps.includes(cap.name))) {
+      const item = registry.services?.plugins;
+      if (!item || typeof item.baseURL !== 'string' ||
+          !Number.isFinite(item.timeoutSeconds) || item.timeoutSeconds <= 0 || item.timeoutSeconds > 3600)
+        throw new Error('插件服务目录地址或超时无效');
+      const parsed = new URL(item.baseURL);
+      if (parsed.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname) ||
+          !parsed.port || parsed.username || parsed.password || parsed.search || parsed.hash ||
+          !['', '/'].includes(parsed.pathname))
+        throw new Error('插件服务目录必须是本机 HTTP 根地址');
+      for (const name of plugin_caps) {
+        if (!workers[name]) continue;
+        workers[name] = { ...workers[name], mode: 'synlove-plugin',
+          baseUrl: parsed.origin, timeoutMs: Number(item.timeoutSeconds) * 1000,
+          ...(item.apiKeyEnv ? { apiKeyEnv: item.apiKeyEnv } : {}) };
+      }
     }
   }
   const cfg: node_config = {

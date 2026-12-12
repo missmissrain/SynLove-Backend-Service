@@ -5,16 +5,24 @@
 
 import json
 import hashlib
+import inspect
+import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "personal-agent"))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "terminal-pc"))
+sys.path.insert(0, os.environ.get("SYNLOVE_TEST_PERSONAL_AGENT_ROOT")
+                or str(Path(__file__).resolve().parents[2] / "personal-agent"))
+sys.path.insert(0, os.environ.get("SYNLOVE_TEST_TERMINAL_PC_ROOT")
+                or str(Path(__file__).resolve().parents[2] / "terminal-pc"))
 from terminalService.fleetService.DeviceDatabaseMigration import DeviceDatabaseMigration
+from terminalService.fleetService.DeviceStore import DeviceStore
+from kernel.process.ServiceLease import ServiceLease
 
 
 class DeviceDatabaseMigrationTests(unittest.TestCase):
@@ -24,16 +32,209 @@ class DeviceDatabaseMigrationTests(unittest.TestCase):
         """path 为临时源库路径；建立拆分所需五张表并返回连接。"""
         db = sqlite3.connect(path)
         db.executescript("""
-            CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT);
+            CREATE TABLE devices(id TEXT PRIMARY KEY,name TEXT,kind TEXT DEFAULT 'windows',
+              platform TEXT DEFAULT '',transport TEXT DEFAULT 'direct',parentId TEXT DEFAULT '',
+              publicKey TEXT DEFAULT '',enabled INTEGER DEFAULT 1,lastSeen REAL DEFAULT 0,
+              bootId TEXT DEFAULT '',leaseUntil REAL DEFAULT 0,capabilities TEXT DEFAULT '[]',
+              settings TEXT DEFAULT '{}');
             CREATE TABLE pairs(code TEXT PRIMARY KEY,deviceId TEXT,expires REAL);
             CREATE TABLE messages(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,delivered INTEGER);
             CREATE TABLE nonces(id TEXT PRIMARY KEY,expires REAL,reply TEXT);
             CREATE TABLE commands(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT,state TEXT,result TEXT,created REAL);
-            INSERT INTO devices VALUES('d1','测试');
+            INSERT INTO devices(id,name) VALUES('d1','测试');
             INSERT INTO commands VALUES('c1','d1','{}','queued',NULL,1.0);
         """)
         db.commit()
         return db
+
+    def test_install_cutover_opens_with_real_device_store(self):
+        """安装拆分产物后实际 DeviceStore 能分别读取设备清单和历史指令。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "terminalData"
+            runtime.mkdir()
+            source = runtime / "devices.sqlite"
+            self.make_source(source).close()
+            manifest = DeviceDatabaseMigration(source, root / "split").migrate()
+            result = DeviceDatabaseMigration(source, root / "split").install(
+                root / "split/device-database-migration.json", root, runtime)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["checks"]["commands"]["sourceRows"], 1)
+            self.assertTrue((Path(result["backup"]) / "devices.sqlite").is_file())
+            store = DeviceStore(source)
+            try:
+                self.assertEqual(store.list_devices()[0]["id"], "d1")
+                self.assertEqual(store.command_result("c1")["state"], "queued")
+            finally:
+                store.close()
+            with closing(sqlite3.connect(source)) as db:
+                self.assertIsNone(db.execute("SELECT name FROM sqlite_master WHERE name='commands'").fetchone())
+
+    def test_install_cli_switches_explicit_runtime(self):
+        """命令行接收拆分清单、服务根和运行目录后完成实际切换。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "terminalData"
+            runtime.mkdir()
+            source = runtime / "devices.sqlite"
+            self.make_source(source).close()
+            DeviceDatabaseMigration(source, root / "split").migrate()
+            cmd = [sys.executable, str(Path(__file__).resolve().parents[1] / "tools/MigrateDeviceDatabase.py"),
+                   "--project-root", str(Path(inspect.getfile(DeviceDatabaseMigration)).resolve().parents[2]),
+                   "--install-manifest", str(root / "split/device-database-migration.json"),
+                   "--service-root", str(root), "--runtime-dir", str(runtime)]
+            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("设备数据库切换完成", result.stdout)
+            with closing(sqlite3.connect(runtime / "devices-commands.sqlite")) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM commands").fetchone()[0], 1)
+
+    def test_install_refuses_active_service_and_new_commands(self):
+        """终端服务持有锁或已有新指令库时，安装拒绝覆盖现役状态。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "terminalData"
+            runtime.mkdir()
+            source = runtime / "devices.sqlite"
+            self.make_source(source).close()
+            migration = DeviceDatabaseMigration(source, root / "split")
+            migration.migrate()
+            manifest = root / "split/device-database-migration.json"
+            lease = ServiceLease(root / "runtime/terminalService/service.lock").acquire()
+            try:
+                with self.assertRaisesRegex(RuntimeError, "占用"):
+                    migration.install(manifest, root, runtime)
+            finally:
+                lease.close()
+            command_db = runtime / "devices-commands.sqlite"
+            command_db.write_bytes(b"new commands")
+            with self.assertRaisesRegex(FileExistsError, "指令库"):
+                migration.install(manifest, root, runtime)
+            self.assertEqual(command_db.read_bytes(), b"new commands")
+
+    def test_install_refuses_orphaned_command_wal(self):
+        """无参数；指令主库缺失但 WAL 文件仍在时拒绝切换，避免覆盖未检查点记录。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "terminalData"
+            runtime.mkdir()
+            source = runtime / "devices.sqlite"
+            self.make_source(source).close()
+            migration = DeviceDatabaseMigration(source, root / "split")
+            migration.migrate()
+            wal = runtime / "devices-commands.sqlite-wal"
+            wal.write_bytes(b"pending")
+            with self.assertRaisesRegex(FileExistsError, "指令库或日志"):
+                migration.install(root / "split/device-database-migration.json", root, runtime)
+            self.assertEqual(wal.read_bytes(), b"pending")
+
+    def test_install_rejects_source_changed_after_split(self):
+        """拆分之后旧库收到新指令，运行目录和备份不会被旧快照替换。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "terminalData"
+            runtime.mkdir()
+            source = runtime / "devices.sqlite"
+            self.make_source(source).close()
+            migration = DeviceDatabaseMigration(source, root / "split")
+            migration.migrate()
+            with closing(sqlite3.connect(source)) as db:
+                db.execute("INSERT INTO commands VALUES('c2','d1','{}','queued',NULL,2.0)")
+                db.commit()
+            with self.assertRaisesRegex(RuntimeError, "发生变化"):
+                migration.install(root / "split/device-database-migration.json", root, runtime)
+            with closing(sqlite3.connect(source)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM commands").fetchone()[0], 2)
+            self.assertFalse((runtime / "devices-commands.sqlite").exists())
+
+    def test_install_post_publish_failure_rolls_back_runtime(self):
+        """两库替换后校验失败，旧库恢复且新指令库被撤销。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "terminalData"
+            runtime.mkdir()
+            source = runtime / "devices.sqlite"
+            self.make_source(source).close()
+            original = source.read_bytes()
+            migration = DeviceDatabaseMigration(source, root / "split")
+            migration.migrate()
+            manifest = root / "split/device-database-migration.json"
+            real = migration._verify_manifest
+            calls = 0
+
+            def verify(*args):
+                """args 为清单与两库；仅在发布后校验时模拟损坏。"""
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise ValueError("simulated validation failure")
+                return real(*args)
+
+            with patch.object(migration, "_verify_manifest", side_effect=verify):
+                with self.assertRaisesRegex(ValueError, "validation failure"):
+                    migration.install(manifest, root, runtime)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertFalse((runtime / "devices-commands.sqlite").exists())
+
+    def test_interrupted_cutover_blocks_start_and_recovers_backup(self):
+        """无参数；模拟只替换清单库后退出，启动拒绝半套库，显式恢复历史指令。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "terminalData"
+            runtime.mkdir()
+            source = runtime / "devices.sqlite"
+            self.make_source(source).close()
+            migration = DeviceDatabaseMigration(source, root / "split")
+            migration.migrate()
+
+            def interrupt(files, _temp, _verify=None):
+                """files 为待发布文件；只替换第一份清单库后模拟进程中断。"""
+                os.replace(*files[0])
+                raise KeyboardInterrupt("simulated interruption")
+
+            with patch.object(migration, "_publish", side_effect=interrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    migration.install(root / "split/device-database-migration.json", root, runtime)
+            self.assertTrue((runtime / "device-database-cutover.json").is_file())
+            with self.assertRaisesRegex(RuntimeError, "切换尚未完成"):
+                DeviceStore(source)
+            cmd = [sys.executable, str(Path(__file__).resolve().parents[1] / "tools/MigrateDeviceDatabase.py"),
+                   "--project-root", str(Path(inspect.getfile(DeviceDatabaseMigration)).resolve().parents[2]),
+                   "--recover-cutover", "--service-root", str(root), "--runtime-dir", str(runtime)]
+            result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("设备数据库切换已恢复", result.stdout)
+            self.assertFalse((runtime / "device-database-cutover.json").exists())
+            with closing(sqlite3.connect(source)) as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM commands").fetchone()[0], 1)
+
+    def test_cutover_recovery_rejects_new_command(self):
+        """无参数；恢复前指令库出现与拆分清单不符的记录时保全两库与标记。"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "terminalData"
+            runtime.mkdir()
+            source = runtime / "devices.sqlite"
+            self.make_source(source).close()
+            migration = DeviceDatabaseMigration(source, root / "split")
+            migration.migrate()
+            real_unlink = Path.unlink
+
+            def fail_marker(path, *args, **kwargs):
+                """path 为待删除文件；只阻断成功发布后的标记清除。"""
+                if path.name == "device-database-cutover.json":
+                    raise OSError("simulated interruption")
+                return real_unlink(path, *args, **kwargs)
+
+            with patch.object(Path, "unlink", new=fail_marker):
+                with self.assertRaisesRegex(OSError, "interruption"):
+                    migration.install(root / "split/device-database-migration.json", root, runtime)
+            with closing(sqlite3.connect(runtime / "devices-commands.sqlite")) as db:
+                db.execute("INSERT INTO commands VALUES('c2','d1','{}','queued',NULL,2.0)")
+                db.commit()
+            with self.assertRaisesRegex(RuntimeError, "新写入"):
+                migration.recover_cutover(root, runtime)
+            self.assertTrue((runtime / "device-database-cutover.json").exists())
 
     def test_publication_failure_restores_all_previous_outputs(self):
         """发布第二份文件失败时，首份数据库及旧清单均恢复原字节。"""

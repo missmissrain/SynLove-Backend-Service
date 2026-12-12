@@ -43,8 +43,12 @@ class AudioHttp(BaseHTTPRequestHandler):
             self.connection.shutdown(socket.SHUT_WR)
             self.connection.settimeout(0.2)
             length = int(self.headers.get("Content-Length", "0"))
-            if 0 < length <= 65536:
-                self.rfile.read(length)
+            if 0 < length <= self.max_body:
+                while length:
+                    chunk = self.rfile.read(min(length, 65536))
+                    if not chunk:
+                        break
+                    length -= len(chunk)
         except (OSError, ValueError):
             pass
 

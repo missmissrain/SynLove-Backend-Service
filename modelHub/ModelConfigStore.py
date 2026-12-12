@@ -12,7 +12,7 @@ from pathlib import Path
 
 from kernel.storage.AtomicJson import AtomicJson
 from kernel.transport.HttpJson import split_url
-from services.ProjectPaths import model_config_dir
+from kernel.registry.ProjectPaths import model_config_dir
 
 class ModelConfigStore:
     """模型配置及 provider 凭据的单一写入入口。"""

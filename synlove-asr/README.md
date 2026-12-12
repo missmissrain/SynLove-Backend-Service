@@ -28,13 +28,14 @@ pip install torch --index-url https://download.pytorch.org/whl/cu121
 
 ## 用法
 
+命令行转写统一使用 `personal-agent/tools/transcribe.py`，由 ModelHub 按服务目录加载 ASR，再上传音频并输出分段与全文。例如从主项目根目录执行：
+
 ```bat
 python tools\transcribe.py "D:\path\a.mp3" --language zh
 python tools\transcribe.py "D:\path\a.mp4" --model medium
 ```
 
-行为：端口没监听就后台拉起服务，等健康检查，然后 POST 转写；结果按分段打印，最后给全文。
-服务闲置 180 秒自动退出（`--idle-seconds`）。
+模型生命周期由 Models 服务管理；调用方不再自行启动第二个 Whisper 进程。
 
 ## HTTP 接口
 

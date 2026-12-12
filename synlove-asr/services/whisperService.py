@@ -178,6 +178,11 @@ class Handler(AudioHttp):
             os._exit(0)
         if route not in ("/transcribe", "/v1/audio/transcriptions", "/audio/transcriptions"):
             return self._reply(404, {"ok": False, "error": "unknown path"})
+        if _request_lock.locked():
+            self.close_connection = True
+            self._reply(429, {"ok": False, "error": "busy"})
+            self.discard_rejected_body()
+            return
         temp = None
         try:
             if route == "/transcribe":
@@ -193,7 +198,9 @@ class Handler(AudioHttp):
             return self._reply(503, {"ok": False, "error": str(error)})
         except ValueError as error:
             self.close_connection = True
-            return self._reply(400, {"ok": False, "error": str(error)})
+            self._reply(400, {"ok": False, "error": str(error)})
+            self.discard_rejected_body()
+            return
         except Exception as error:  # noqa: BLE001
             log(f"转写失败：{type(error).__name__}: {error}")
             return self._reply(500, {"ok": False, "error": f"{type(error).__name__}: {error}"})

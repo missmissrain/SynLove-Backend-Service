@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 
 from kernel.storage.AtomicJson import AtomicJson
-from services.ProjectPaths import model_config_dir
+from kernel.registry.ProjectPaths import model_config_dir
 
 
 class ModelBackendCredential:

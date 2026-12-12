@@ -28,19 +28,10 @@ from kernel.transport.HttpText import HttpText
 from pluginService.plugins.news.NewsSchedule import NewsSchedule
 from kernel.process.ServiceLease import ServiceLease
 from BusinessDataImport import BusinessDataImport
-from BackendSupervisor import BackendSupervisor
 
 
 class BusinessServicesTests(unittest.TestCase):
     """验证通知去重、故障恢复、单实例与迁移边界，不使用正式数据库。"""
-
-    def test_supervisor_does_not_start_retired_schedulers(self):
-        """后台监督进程不再启动视频、抓取、提醒和新闻业务宿主。"""
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / 'services.json'
-            path.write_text(json.dumps({'version': 1, 'services': {}}), encoding='utf-8')
-            jobs = BackendSupervisor(path).commands()
-            self.assertEqual(jobs, {})
 
     def setUp(self):
         """无参数；真实Channels和Facts使用临时库，后台业务只能通过HTTP入队。"""
@@ -173,7 +164,7 @@ class BusinessServicesTests(unittest.TestCase):
         from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / 'businessRuntime'
-            for name in ('config/serviceConfig.example.json', 'newsDigest/config/newsDigest.example.json',
+            for name in ('newsDigest/config/newsDigest.example.json',
                          'videoDigest/config/videoDigest.example.json'):
                 dest = root / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -184,6 +175,8 @@ class BusinessServicesTests(unittest.TestCase):
             old = root / 'newsDigest/config/newsDigest.json'
             old.write_text('{"push":{"enabled":false}}', encoding='utf-8')
             BackendSetup(root).initialize_files()
+            self.assertFalse((root / 'config/serviceConfig.json').exists())
+            self.assertFalse((root / 'videoDigest/config/videoDigest.json').exists())
             flag = root / 'reminders/config/reminderConfig.json'
             self.assertFalse(flag.exists())
             app = Mock()

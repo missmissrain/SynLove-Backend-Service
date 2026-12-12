@@ -1,13 +1,15 @@
-"""后台部署初始化。参数--existing-node-config可复用服务器已有节点资料，只创建缺失配置，不安装依赖。"""
+"""功能：初始化迁移期后台出站节点所需的连接配置。
+实现：只建立出站节点缺失的 Hub 身份配置；服务目录由主项目唯一维护。
+注册参数：--existing-node-config 可复用服务器已有节点资料；默认不安装依赖。
+"""
 
 import argparse
 import json
-import shutil
 from pathlib import Path
 
 
 class BackendSetup:
-    """建立独立业务运行配置与出站节点，模型服务沿用家庭服务器现有端口。"""
+    """仅建立出站节点的首次接入配置。"""
 
     def __init__(self, root=None):
         """root为businessRuntime目录；默认使用当前脚本所在目录。"""
@@ -15,12 +17,6 @@ class BackendSetup:
 
     def initialize_files(self, node_config=None):
         """node_config为可选既有节点配置路径；不会修改既有节点或覆盖业务数据库。"""
-        for folder, stem in (("config", "serviceConfig"), ("newsDigest/config", "newsDigest"),
-                             ("videoDigest/config", "videoDigest")):
-            path = self.root / folder / (stem + ".json")
-            if not path.exists():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(self.root / folder / (stem + ".example.json"), path)
         relay = self.root.parent / "relayNode"
         target = relay / "config" / "node.json"
         if not target.exists():
@@ -31,8 +27,7 @@ class BackendSetup:
                 value["token"] = old.get("token", "${RELAY_TOKEN}")
                 value["nodeId"] = (old.get("nodeId") or "synlove-home") + "-business"
             target.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-        return {"initialized": True, "config": str(self.root / "config" / "serviceConfig.json"),
-                "relayConfig": str(target)}
+        return {"initialized": True, "relayConfig": str(target)}
 
 
 if __name__ == "__main__":

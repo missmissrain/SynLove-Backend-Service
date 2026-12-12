@@ -1,9 +1,19 @@
 # 后台业务部署
 
+## update-20261130 当前启动归属（待统一验证）
+
+业务出站节点现在由主仓 `terminalService/TerminalRuntime.py` 持有。终端服务私有 `ServerConfig.json` 同时登记 `outboundNodeEntry`（本仓 `relayNode/dist/tools/startNode.js` 绝对路径）和 `outboundNodeConfig`（私有 `node.json` 绝对路径），由终端服务启动、监控与关闭受管进程。后台旧 `BackendSupervisor.py` 与 `deploy/StartBusiness.ps1` 已删除。模型节点由 Models 的 `ModelHubService` 持有；统一进程类负责两者的启动与退出，服务分别限定可注册能力。本批尚未统一构建、测试或部署。
+
+首次配置仍可用 `businessRuntime/BackendSetup.py` 创建缺失的出站节点身份文件。统一服务目录由主项目持有；已有业务节点配置先用 `tools/MigrateRelayNodeConfig.py` 预览，停服后带 `--apply` 迁移，再由统一终端服务启动。业务能力只保留 Plugins 的 `webCollection` 与 `video`；新闻、提醒计划及 RSSHub 分别归 Proactive、Plugins crawler。以下旧部署过程只作历史追溯，不得用于当前版本启动。
+
+模型节点配置先用 `tools/MigrateModelNodeConfig.py --hub-config <测试 modelHub.json> --entry <startNode.js> --node-config <模型节点配置> --service-config <统一服务目录>` 预览，停服后加 `--apply` 写入 Models 私有配置并保留备份。模型节点只注册 chat/TTS/ASR；模型地址、名称和超时从统一服务目录读取。测试工作区验证模型请求和节点关闭后，再安排现役实例切换。
+
+## 历史部署记录（已退役入口）
+
 ## update-20261130 当前入口（2026-12-07）
 
-继续通过 StartBusiness.ps1 的 AgentRoot 显式传入规范源码。BackendSupervisor 现在调用
-该源码中的 pluginService/service/PluginRuntime.py，并显式提供数据根与服务配置；
+旧版曾通过独立后台启动脚本显式传入规范源码，并由后台监督器调用
+该源码中的 pluginService/service/PluginRuntime.py，同时提供数据根与服务配置；
 后台 microServices 目录的宿主、HTTP 和依赖探针副本已删除，不再直接运行旧 ServiceHost.py。
 规范宿主保留旧工具、浏览器默认值、迁移收据与依赖健康；scheduler=external 时不开内部调度线程。
 日志仍使用公共 LogBus，默认写数据根下 runtime/logs，可通过 SYNLOVE_LOG_DIR 显式覆盖。
@@ -22,14 +32,14 @@
 | 视频理解 | video | 8793 | video |
 | 定时任务 | reminders | 8791 | scheduler |
 
-保留旧ID和MCP工具名是为了兼容上下文和调用方，不是保留第二套新闻服务。RSSHub由批量启动器作为爬虫中心的内部依赖管理，不在GUI里重复显示。
+保留旧 ID 和 MCP 工具名是为了兼容上下文和调用方。RSSHub 由 Plugins 服务的 crawler 插件管理，不在后台监督器里启动第二份。
 
 ## 先准备家庭服务器
 
 1. 使用现有 Python 环境、Node 24、ffmpeg/ffprobe、RSSHub 构建，不重复安装依赖。浏览器功能需要 Python Playwright 1.48+ 与 Chromium；视频功能需要 Pillow、yt-dlp。缺失项会让对应功能灰灯，不会拖垮提醒服务。
 2. 模型仍在独立 API：默认 Gemma 8080、ASR 8081、TTS 7862。业务进程不拉起模型，不与模型服务抢生命周期。
 3. 首次运行 `python businessRuntime/BackendSetup.py --existing-node-config <服务器现有节点配置路径>`。它只创建缺失配置；已有配置不会覆盖。既有节点资料只复制 Hub 地址及令牌，生成不同的业务节点 ID。
-4. 检查 `businessRuntime/config/serviceConfig.json` 和 `newsDigest/config/newsDigest.json`。使用现有端口和真实模型 ID。RSSHub已有独立守护时不传 `-RssHubEntry`；没有守护时用该参数交给批量启动器，避免重复启动。
+4. 检查迁移期 `businessRuntime/config/serviceConfig.json` 与 Plugins 服务目录。旧 `newsDigest/config/newsDigest.json` 只在导入历史数据时读取，不再生成新副本。RSSHub 通过 Plugins 管理接口 `/v1/rsshub/ensure` 启动和探活。
 5. `relayNode` 依赖 `ws`；构建需要 TypeScript 和 Node 类型。若已安装依赖，直接 `npm run build`；也可把已有依赖目录作为受控的部署依赖复用。首次无依赖的全新服务器才按 `package.json` 安装。
 6. 使用现有受信任 CA 设置 `NODE_EXTRA_CA_CERTS`。令牌可设置 `RELAY_TOKEN`；不要把 IP、令牌或证书私钥提交到仓库。
 
@@ -58,10 +68,10 @@ python businessRuntime/BusinessDataImport.py --input <收到的迁移目录>
 启动：
 
 ```powershell
-powershell -File deploy/StartBusiness.ps1 -Python <现有Python> -AgentRoot <同版本personal-agent源码根> -RssHubEntry <已构建RSSHub入口>
+powershell -File deploy/StartBusiness.ps1 -Python <现有Python> -AgentRoot <同版本personal-agent源码根>
 ```
 
-已由其他服务管理RSSHub时省略其参数；不用VPS、只走直连接口时加 `-DirectOnly`。默认只监听回环地址，由出站节点访问；不要直接暴露到公网。
+本脚本只处理迁移期出站节点；RSSHub 由 Plugins 服务管理。完全不使用 VPS 时，通过七加二统一启动入口运行所需服务。默认只监听回环地址，由出站节点访问；不要直接暴露到公网。
 
 本机验证及切换：
 
@@ -127,6 +137,8 @@ node tests/BusinessRelayTests.mjs
 验证：BusinessServicesTests 6项真实HTTP回归通过（30次并发入队、确认后重试、提醒入队后崩溃重试）；主仓BusinessRelayTests完整14项闭环通过，真实新闻Worker经Channels/Facts/Hub接回，QQ为替身且重启不重发。生产源码净减70行。
 
 ## 公共服务目录收束（2026-12-07）
+
+出站业务节点的新配置仅注册 `webCollection` 与 `video`，均由 Plugins MCP 承接。现有私有 `relayNode/config/node.json` 若仍包含 `crawlerCenter` 或 `scheduler`，终端服务会在启动前明确拒绝。停服后先用 `python tools/MigrateRelayNodeConfig.py --config relayNode/config/node.json` 预览，再追加 `--apply` 执行；工具只显示能力变更，备份保存在仓库已忽略的 `备份/`，不输出 Hub 令牌。插件地址和超时由终端服务注入的统一服务目录提供。先在独立测试目录验证 Hub 回执，本批代码尚待统一构建与测试，生产节点配置未变更。
 
 后台监督、宿主、管理器、网页收集、新闻配置/筛选和视频转写/视觉/报告的9个调用文件已切规范kernel.registry.ServiceCatalog，旧154行ServiceRegistry删除。配置仍使用显式SYNLOVE_SERVICE_CONFIG；由StartBusiness的AgentRoot指定规范源码，不复制新类、不猜相邻安装。
 

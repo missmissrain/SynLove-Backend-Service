@@ -26,6 +26,7 @@ from .ModelConfigStore import ModelConfigStore
 from .ModelBackendCredential import ModelBackendCredential
 from .ModelInferenceRouter import ModelInferenceRouter
 from .ModelProcessLauncher import ModelProcessLauncher
+from .ModelNodeRuntime import ModelNodeRuntime
 from gpuRuntime.MemoryInspector import MemoryInspector
 from gpuRuntime.SchedulerState import SchedulerState
 from kernel.transport.HttpJson import JsonHttpClient
@@ -43,6 +44,7 @@ class ModelHubService:
         self.inference = ModelInferenceRouter(self.config_store)
         self.launcher = ModelProcessLauncher(self.root)
         self.secret_values = self._read_secret_env()
+        self.outbound = ModelNodeRuntime(self.root, self.registry.data.get("service", {}), self.secret_values)
         runtime = self.root / "runtime" / "modelHub"
         self.inspector = GpuInspector()
         self.lease = ModelLease(runtime / "scheduler.lock", runtime / "lease.json")
@@ -139,6 +141,7 @@ class ModelHubService:
             "scheduler": SchedulerState(self.root).read_status(),
             "lease": lease,
             "models": models,
+            "outboundNode": self.outbound.status(),
         }
 
     def readiness(self, service: str) -> dict[str, Any]:
@@ -233,6 +236,7 @@ class ModelHubService:
 
     def shutdown(self) -> dict[str, Any]:
         """无参数；停止本实例持有的模型子进程，供受管服务安全关闭。"""
+        self.outbound.close()
         stopped = []
         with self.operation_lock:
             for item in self.registry.models():
@@ -240,12 +244,14 @@ class ModelHubService:
                 if name and self.launcher.status(name).get("running"):
                     self.launcher.stop(name)
                     stopped.append(name)
-        return {"ok": True, "service": "modelhub", "stoppedModels": stopped}
+        return {"ok": True, "service": "modelhub", "stoppedModels": stopped,
+                "outboundNode": self.outbound.status()}
 
     def health(self) -> dict[str, Any]:
         """无参数；返回不触发模型加载的轻量健康结果。"""
         return {"ok": True, "service": "modelhub", "protocol": 1,
-                "gpu": self.inspector.status(), "memory": MemoryInspector().read_memory()}
+                "gpu": self.inspector.status(), "memory": MemoryInspector().read_memory(),
+                "outboundNode": self.outbound.status()}
 
 
 class ModelHubHandler(BaseHTTPRequestHandler):
@@ -396,16 +402,20 @@ class ModelHubHandler(BaseHTTPRequestHandler):
         return
 
 
-def run_model_hub(root: str, host: str = "127.0.0.1", port: int = 8798, config_path: str | None = None) -> None:
+def run_model_hub(root: str, host: str = "127.0.0.1", port: int = 8810, config_path: str | None = None) -> None:
     """root 为后台仓库根目录，host/port 为管理接口监听地址，config_path 为登记表路径。"""
     hub = ModelHubService(root, config_path)
     ModelHubHandler.hub = hub
-    server = BoundedHttpServer((host, port), ModelHubHandler)
-    server.daemon_threads = True
-    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ModelHub 就绪：{host}:{port}", flush=True)
+    server = None
     try:
+        hub.outbound.start()
+        server = BoundedHttpServer((host, port), ModelHubHandler)
+        server.daemon_threads = True
+        print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] ModelHub 就绪：{host}:{port}", flush=True)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
+        if server is not None:
+            server.server_close()
+        hub.outbound.close()

@@ -1,12 +1,14 @@
-"""功能：验证终端启动时安全拆分历史指令。
-实现：临时 SQLite 库构造中断与冲突场景。注册参数：无。
+"""功能：验证设备仓储只接受显式完成物理拆分的数据库。
+实现：构造含旧指令表的临时 SQLite 库，确认启动拒绝自动迁移或覆盖独立库。
+注册参数：unittest 自动发现；临时目录由测试自身创建。
 """
+
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-
 import sys
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "personal-agent"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "terminal-pc"))
 from terminalService.fleetService.DeviceStore import DeviceStore
@@ -14,40 +16,25 @@ from kernel.storage.SqlDatabase import SqlDatabase
 
 
 class CommandStoreMigrationTests(unittest.TestCase):
-    """覆盖旧表保全、部分复制恢复和兼容旧字段。"""
+    """阻止服务启动时暗中拆分历史指令。"""
 
-    def setUp(self):
-        """无参数。创建现役空库，再添加无 owner 字段的旧指令表。"""
-        folder = TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.path = Path(folder.name) / "devices.sqlite"
-        with closing(DeviceStore(self.path)) as store:
-            self.target = SqlDatabase(store.command_path)
-        self.source = SqlDatabase(self.path)
-        with self.source.session() as db:
-            db.execute("CREATE TABLE commands(id TEXT PRIMARY KEY, deviceId TEXT, body TEXT,"
-                       "state TEXT, result TEXT, created REAL)")
-            db.executemany("INSERT INTO commands VALUES(?, 'pc', '{}', 'done', ?, 1)",
-                           [("a", "first"), ("b", "second")])
+    def test_legacy_table_requires_explicit_cutover(self):
+        """无参数；旧库含历史指令时拒绝启动且不创建新指令库。"""
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "devices.sqlite"
+            with SqlDatabase(path).session() as db:
+                db.execute("CREATE TABLE commands(id TEXT PRIMARY KEY,deviceId TEXT,body TEXT)")
+                db.execute("INSERT INTO commands VALUES('c1','pc','{}')")
+            with self.assertRaisesRegex(RuntimeError, "显式离线拆分"):
+                DeviceStore(path)
+            self.assertFalse(path.with_name("devices-commands.sqlite").exists())
+            with SqlDatabase(path, read_only=True).snapshot() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM commands").fetchone()[0], 1)
 
-    def test_resume_partial_copy(self):
-        """无参数。补齐部分复制，兼容旧记录缺少 owner，并可重复启动。"""
-        with self.target.session() as db:
-            db.execute("INSERT INTO commands VALUES('a', 'pc', '{}', 'done', 'first', 1, NULL)")
-        for _ in range(2):
-            with closing(DeviceStore(self.path)) as store:
-                self.assertFalse(store.db.execute("PRAGMA table_info(commands)").fetchall())
-                rows = store.command_db.execute("SELECT id,result,owner FROM commands ORDER BY id")
-                self.assertEqual([tuple(row) for row in rows],
-                                 [("a", "first", None), ("b", "second", None)])
-
-    def test_equal_count_conflict_preserves_both_databases(self):
-        """无参数。目标行数相同但结果值不同，启动失败并保全两边记录。"""
-        with self.target.session() as db:
-            db.executemany("INSERT INTO commands VALUES(?, 'pc', '{}', 'done', ?, 1, NULL)",
-                           [("a", "wrong"), ("b", "second")])
-        with self.assertRaisesRegex(RuntimeError, "记录不一致"):
-            DeviceStore(self.path)
-        with self.source.snapshot() as source, self.target.snapshot() as target:
-            self.assertEqual(source.execute("SELECT result FROM commands WHERE id='a'").fetchone()[0], "first")
-            self.assertEqual(target.execute("SELECT result FROM commands WHERE id='a'").fetchone()[0], "wrong")
+    def test_clean_database_creates_command_store(self):
+        """无参数；新部署仍创建独立指令库并可正常读取设备清单。"""
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "devices.sqlite"
+            with closing(DeviceStore(path)) as store:
+                self.assertEqual(store.list_devices(), [])
+                self.assertTrue(store.command_path.is_file())
