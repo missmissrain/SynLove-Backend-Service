@@ -3,6 +3,7 @@
 注册参数：root 为后台仓库根；SYNLOVE_MODEL_CONFIG_DIR 可指定隔离配置目录，默认从生产根定位 models/config。
 """
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -16,9 +17,10 @@ from kernel.registry.ProjectPaths import model_config_dir
 
 class ModelConfigStore:
     """模型配置及 provider 凭据的单一写入入口。"""
-    def __init__(self, root):
-        """root 为后台仓库根；锁保护并发管理请求的读改写。"""
+    def __init__(self, root, env=None):
+        """root 为后台仓库根；env 为 Models 私有环境；锁保护并发更新。"""
         self.root = Path(root)
+        self.env = env if env is not None else {}
         self.lock = threading.RLock()
     def _paths(self):
         """无参数；返回模型定义与密钥文件路径，找不到生产根则显式失败。"""
@@ -53,33 +55,76 @@ class ModelConfigStore:
             return {"default": cfg.get("defaultModel") or {}, "providers": providers}
 
     def harness_bootstrap(self):
-        """无参数；向本机 Core 返回已登记 provider、默认模型及其托管凭据。"""
+        """无参数；只返回模型元数据和代理相对路径，不下发上游地址或密钥。"""
         with self.lock:
             cfg = self._read(self._paths()[0])
-            secrets = self._read(self._paths()[1], optional=True)
-            providers = json.loads(json.dumps(cfg.get("providers") or {}, ensure_ascii=False))
-            for name, provider in providers.items():
-                key = ((secrets.get("providers") or {}).get(name) or {}).get("apiKey")
-                if key:
-                    provider["apiKey"] = key
+            providers, retired, env_refs = {}, set(), set()
+            for name, source in (cfg.get("providers") or {}).items():
+                self._check_name(name)
+                provider = {key: source[key] for key in (
+                    "displayName", "api", "timeoutMs", "streamIdleTimeoutMs", "websocketConnectTimeoutMs",
+                    "defaultContextWindow", "reasoning", "compat", "models") if key in source}
+                provider["models"] = [{key: row[key] for key in (
+                    "id", "name", "input", "contextWindow", "reasoningEfforts", "pricing") if key in row}
+                    for row in source.get("models", [])]
+                suffix = hashlib.sha256(name.encode("utf-8")).hexdigest().upper()
+                provider.update({"baseURL": "/_model/" + name,
+                                 "apiKeyEnv": "SYNLOVE_MODEL_PROXY_" + suffix,
+                                 "baseURLEnv": "SYNLOVE_MODEL_PROXY_BASE_" + suffix})
+                providers[name] = provider
+                if source.get("apiKeyEnv"):
+                    retired.add(source["apiKeyEnv"])
+                if source.get("baseURLEnv"):
+                    env_refs.add(source["baseURLEnv"])
             default = cfg.get("defaultModel") or {}
             if default.get("provider") not in providers or not any(
                     row.get("id") == default.get("model")
                     for row in providers[default["provider"]].get("models", [])):
                 raise ValueError("默认模型未在 Models 目录登记")
-            tts = dict(cfg.get("tts") or {})
-            for field in ("httpApiKey", "accessToken", "appId"):
-                value = (secrets.get("tts") or {}).get(field)
-                if value:
-                    tts[field] = value
-            return {"providers": providers, "defaultModel": default, "tts": tts}
+            for field in ("httpApiKeyEnv", "accessTokenEnv", "appIdEnv"):
+                if (cfg.get("tts") or {}).get(field):
+                    retired.add(cfg["tts"][field])
+            return {"modelProxyProtocol": 1, "providers": providers, "defaultModel": default,
+                    "retiredCredentialRefs": sorted(retired),
+                    "retiredEnvironmentRefs": sorted(env_refs | retired)}
+
+    @staticmethod
+    def _check_name(name):
+        """name 为 provider 标识；禁止路径及保留段进入代理路由。"""
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+            raise ValueError("provider 标识无效")
+
+    def provider(self, name):
+        """name 为 provider 标识；从唯一目录即时解析地址、协议及所属服务密钥。"""
+        self._check_name(name)
+        with self.lock:
+            path, secrets = self._paths()
+            cfg = self._read(path)
+            source = (cfg.get("providers") or {}).get(name)
+            if not isinstance(source, dict):
+                raise KeyError("模型 provider 未登记")
+            item = dict(source)
+            def value(field):
+                """field 为环境变量引用字段；优先进程显式设置，其次服务私有环境。"""
+                ref = str(item.get(field) or "")
+                return os.environ.get(ref) or self.env.get(ref)
+            base = value("baseURLEnv") or item.get("baseURL")
+            url = split_url(str(base or ""))
+            if (url.scheme not in ("http", "https") or not url.hostname or
+                    url.username or url.password or url.query or url.fragment):
+                raise ValueError("模型 provider 地址无效")
+            key = value("apiKeyEnv") or ((self._read(secrets, optional=True).get("providers") or {})
+                                        .get(name) or {}).get("apiKey")
+            if item.get("apiKey"):
+                raise ValueError("模型凭据必须迁入 secrets.json")
+            item.update({"baseURL": str(base).rstrip("/"), "apiKey": key or ""})
+            return item
     def failover(self):
         """无参数；返回经过模型目录校验的故障转移候选，不泄露 provider 凭据。"""
         with self.lock:
             cfg = self._read(self._paths()[0])
             settings = cfg.get("failover") or {}
             providers = cfg.get("providers") or {}
-            secrets = self._read(self._paths()[1], optional=True).get("providers") or {}
             default = cfg.get("defaultModel") or {}
             order = settings.get("order") or []
             candidates = []
@@ -101,8 +146,7 @@ class ModelConfigStore:
                 for name, provider in providers.items():
                     if name == "gemma-local":
                         continue
-                    key = os.environ.get(provider.get("apiKeyEnv") or "") or \
-                          (secrets.get(name) or {}).get("apiKey")
+                    key = self.provider(name)["apiKey"]
                     if key:
                         for item in provider.get("models", []):
                             add({"provider": name, "model": item.get("id")})

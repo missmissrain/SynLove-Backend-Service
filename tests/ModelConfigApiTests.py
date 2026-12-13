@@ -12,7 +12,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -90,8 +90,131 @@ class ModelConfigApiTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/config/models")[1]["providers"][0]
                          ["models"][0]["contextWindow"], 32000)
 
+    def test_sdk_proxy_stream_paths_credentials_and_rotation(self):
+        """经真实 ModelHub HTTP 验证 SSE、取消、Anthropic 和凭据轮换。"""
+        from kernel.transport.HttpJson import JsonHttpClient
+        received = []
+
+        class Upstream(BaseHTTPRequestHandler):
+            """随机端口上游；接收两种 SDK 协议并返回可验证字节。"""
+            def do_POST(self):
+                """无参数；记录请求路径及请求头，返回 SSE 或 JSON。"""
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                received.append((self.command, self.path, dict(self.headers), raw))
+                stream = "/responses" in self.path
+                error = self.path.endswith("/fail")
+                data = b"data: first\n\ndata: second\n\n" if stream else (
+                    b'{"error":"fixture-private-error"}' if error else b'{"ok":true}')
+                self.send_response(429 if error else 200)
+                self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                for index in range(0, len(data), 5):
+                    self.wfile.write(data[index:index + 5])
+                    self.wfile.flush()
+
+            do_GET = do_POST
+            do_DELETE = do_POST
+            do_PUT = do_POST
+
+            def log_message(self, *_args):
+                """_args 为访问日志；测试不打印请求。"""
+                return
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        client = JsonHttpClient(self.base, timeout=4, proxy=False, redirect=False)
+        path = self.config / "modelConfig.json"
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        cfg["providers"]["fixture"].update({"baseURL": "http://127.0.0.1:%d/v1" % upstream.server_port,
+                                           "api": "openai-responses"})
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        try:
+            for method, suffix in (("POST", "/responses?mode=fast"), ("GET", "/tasks/one"),
+                                   ("DELETE", "/tasks/one"), ("PUT", "/tasks/one")):
+                status, raw = client.request_response(method, "/_model/fixture" + suffix,
+                    b'{"model":"alpha"}', headers={"Content-Type": "application/json",
+                    "Authorization": "Bearer fixture-caller"}, accept_errors=True)
+                self.assertEqual(status, 200)
+                if method == "POST":
+                    self.assertEqual(raw, b"data: first\n\ndata: second\n\n")
+                self.assertEqual(received[-1][:2], (method, "/v1" + suffix))
+                self.assertEqual(received[-1][2]["Authorization"], "Bearer old-fixture-key")
+            cfg["providers"]["fixture"].update({"baseURL": "http://127.0.0.1:%d/anthropic" % upstream.server_port,
+                                               "api": "anthropic-messages"})
+            path.write_text(json.dumps(cfg), encoding="utf-8")
+            (self.config / "secrets.json").write_text(json.dumps({
+                "providers": {"fixture": {"apiKey": "rotated-fixture-key"}}}), encoding="utf-8")
+            status, _ = client.request_response("POST", "/_model/fixture/v1/messages", b"{}",
+                headers={"x-api-key": "fixture-caller", "anthropic-version": "2023-06-01"}, accept_errors=True)
+            self.assertEqual(status, 200)
+            headers = {key.lower(): value for key, value in received[-1][2].items()}
+            self.assertEqual(received[-1][1], "/anthropic/v1/messages")
+            self.assertEqual(headers["x-api-key"], "rotated-fixture-key")
+            self.assertNotIn("authorization", headers)
+            status, raw = client.request_response("POST", "/_model/fixture/fail", b"{}", accept_errors=True)
+            self.assertEqual(status, 429)
+            self.assertNotIn(b"fixture-private-error", raw)
+            count = len(received)
+            for headers in ({"Origin": "https://elsewhere.example"}, {"Sec-Fetch-Site": "same-origin"},
+                            {"Host": "bad.example"}):
+                self.assertEqual(client.request_response("POST", "/_model/fixture/responses", b"{}",
+                                 headers=headers, accept_errors=True)[0], 403)
+            self.assertEqual(client.request_response("GET", "/_model/missing/responses", accept_errors=True)[0], 404)
+            self.assertEqual(client.request_response("GET", "/_model/fixture/%2e%2e/responses", accept_errors=True)[0], 400)
+            self.assertEqual(len(received), count)
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(3)
+
+    def test_proxy_delivers_first_event_before_upstream_finishes(self):
+        """上游等待客户端收到首事件再结束；代理不能缓存整段后才返回。"""
+        from kernel.transport.BinaryHttpClient import BinaryHttpClient
+        release = threading.Event()
+
+        class Upstream(BaseHTTPRequestHandler):
+            """用事件屏障验证真实流式响应，没有定时假定网络已发送。"""
+            def do_POST(self):
+                """无参数；先发ack，收到测试释放事件后发final并关闭连接。"""
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"data: ack\n\n")
+                self.wfile.flush()
+                if release.wait(4):
+                    self.wfile.write(b"data: final\n\n")
+
+            def log_message(self, *_args):
+                """_args为访问日志；测试不打印请求。"""
+                return
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        path = self.config / "modelConfig.json"
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        cfg["providers"]["fixture"]["baseURL"] = "http://127.0.0.1:%d" % upstream.server_port
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        try:
+            with BinaryHttpClient(self.base, timeout=2).open_response(
+                    "/_model/fixture/responses", body=b"{}", method="POST") as response:
+                first = response.read1(4096)
+                self.assertEqual(first, b"data: ack\n\n")
+                self.assertFalse(release.is_set())
+                release.set()
+                self.assertEqual(response.read(), b"data: final\n\n")
+        finally:
+            release.set()
+            upstream.shutdown()
+            upstream.server_close()
+            thread.join(3)
+
     def test_harness_bootstrap_is_local_and_preserves_model_identity(self):
-        """本机 Core 可取已登记 provider 凭据，跨源请求被拒绝。"""
+        """本机 Core 只获取代理元数据；provider 与 TTS 密钥均不下发。"""
         config_path = self.config / "modelConfig.json"
         config = json.loads(config_path.read_text(encoding="utf-8"))
         config["tts"] = {"httpApiKeyEnv": "SYNLOVE_TTS_API_KEY"}
@@ -103,8 +226,14 @@ class ModelConfigApiTests(unittest.TestCase):
         status, value = self.request("GET", "/v1/config/harness-bootstrap")
         self.assertEqual(status, 200)
         self.assertEqual(value["defaultModel"], {"provider": "fixture", "model": "alpha"})
-        self.assertEqual(value["providers"]["fixture"]["apiKey"], "old-fixture-key")
-        self.assertEqual(value["tts"]["httpApiKey"], "fixture-tts-key")
+        self.assertEqual(value["modelProxyProtocol"], 1)
+        self.assertEqual(value["providers"]["fixture"]["baseURL"], "/_model/fixture")
+        self.assertNotIn("apiKey", value["providers"]["fixture"])
+        self.assertNotIn("tts", value)
+        for secret in ("old-fixture-key", "fixture-tts-key", "https://model.example"):
+            self.assertNotIn(secret, json.dumps(value))
+        resolved = ModelHubGateway({"baseURL": self.base}).harness_bootstrap()
+        self.assertEqual(resolved["providers"]["fixture"]["baseURL"], self.base + "/_model/fixture")
         self.assertNotIn("weixin", value)
         self.assertNotIn("other-owner-token", json.dumps(value))
         self.assertEqual(self.request("GET", "/v1/config/harness-bootstrap", headers={

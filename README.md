@@ -1,5 +1,9 @@
 # SynLove Backend Service
 
+## 当前7+2边界（2026-12-13）
+
+本仓承载Models。provider地址与凭据只由ModelConfigStore解析；Core只获取本机模型代理元数据。旧cloud.providers非空时必须显式迁移，工具`tools/MigrateModelProviders.py`默认预览，含备份/冲突拒绝/原字节回滚。设备管理与指令实现已归主仓TerminalRelay，以下旧更新记录中的fleetService不是现役入口。双环境64项回归通过；生产配置未迁移，测试和完整业务部署分开记录。
+
 欣爱的后台能力层：模型调度、语音合成、语音识别、本地大模型、业务运行时、中转节点与设备管理。
 
 只关心「把模型和任务跑起来」，不关心人格与对话怎么组织。

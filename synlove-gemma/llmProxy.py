@@ -24,6 +24,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from kernel.transport.BoundedHttpServer import BoundedHttpServer
 from kernel.transport.BinaryHttpClient import BinaryHttpClient
+from kernel.transport.HttpRejection import HttpRejection
 
 MAX_BODY = 32 * 1024 * 1024  # 请求体上限：32MB，足够容纳多张 base64 图片
 
@@ -67,10 +68,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                  if key else local)
         if not valid:
             self.close_connection = True
-            return self._reply_json(401, {"error": {"message": "unauthorized"}})
+            return HttpRejection.send(self, self._reply_json, 401, {"error": {"message": "unauthorized"}})
         route = self.path.split("?")[0]
         if route.startswith("/internal/gpu/") and not local:
-            return self._reply_json(403, {"error": {"message": "local endpoint only"}})
+            return HttpRejection.send(self, self._reply_json, 403, {"error": {"message": "local endpoint only"}})
         if self.runtime is not None:
             if route in ("/health", "/healthz", "/internal/gpu/status") and method == "GET":
                 return self._reply_json(200, {"status": "ok", "service": "llm", "protocol": 1,

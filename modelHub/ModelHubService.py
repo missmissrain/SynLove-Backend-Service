@@ -39,17 +39,17 @@ class ModelHubService:
         """root 为后台仓库根目录；config_path 可选，用于服务器覆盖默认登记表。"""
         self.root = Path(root).resolve()
         self.registry = ModelRegistry(self.root, config_path)
-        self.config_store = ModelConfigStore(self.root)
+        self.secret_values = self._read_secret_env()
+        self.config_store = ModelConfigStore(self.root, self.secret_values)
         self.backend_credential = ModelBackendCredential(self.root, self.config_store.lock)
         self.inference = ModelInferenceRouter(self.config_store)
         self.launcher = ModelProcessLauncher(self.root)
-        self.secret_values = self._read_secret_env()
         self.outbound = ModelNodeRuntime(self.root, self.registry.data.get("service", {}), self.secret_values)
         runtime = self.root / "runtime" / "modelHub"
         self.inspector = GpuInspector()
         self.lease = ModelLease(runtime / "scheduler.lock", runtime / "lease.json")
         self.operation_lock = threading.RLock()
-        self.cloud = CloudGateway(self.root, self.registry.data)
+        self.cloud = CloudGateway(self.root, self.registry.data, self.config_store)
         self.started_at = time.time()
 
     def _read_secret_env(self) -> dict[str, str]:
@@ -306,6 +306,8 @@ class ModelHubHandler(BaseHTTPRequestHandler):
         if route in ("/v1/config/models", "/v1/config/failover", "/v1/config/harness-bootstrap"):
             if not self._local_config_request():
                 return self._reply(403, {"ok": False, "error": "模型配置仅开放本机"})
+            if route == "/v1/config/harness-bootstrap" and not self.hub.cloud.enabled:
+                return self._reply(503, {"ok": False, "error": "Models 推理代理已禁用"})
             try:
                 value = ({"/v1/config/models": self.hub.config_store.models,
                           "/v1/config/failover": self.hub.config_store.failover,

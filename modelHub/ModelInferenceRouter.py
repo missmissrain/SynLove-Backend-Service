@@ -5,7 +5,6 @@
 import base64
 import binascii
 import json
-import os
 
 from kernel.transport.HttpJson import JsonHttpClient, split_url
 
@@ -39,20 +38,20 @@ class ModelInferenceRouter:
             except binascii.Error as error:
                 raise ValueError("图像编码无效") from error
         with self.store.lock:
-            config_path, secret_path = self.store._paths()
+            config_path, _ = self.store._paths()
             cfg = self.store._read(config_path)
             rows = [cfg.get("defaultModel") or {}]
             if (cfg.get("failover") or {}).get("enabled") is not False:
                 rows += (cfg.get("failover") or {}).get("order") or []
-            provider = (cfg.get("providers") or {}).get(name) or {}
+            try:
+                provider = self.store.provider(name)
+            except KeyError:
+                raise ValueError("模型候选未登记") from None
             listed = any(row.get("provider") == name and row.get("model") == model for row in rows)
             installed = any(row.get("id") == model for row in provider.get("models", []))
             if not listed and not installed:
                 raise ValueError("模型候选未登记")
-            secrets = self.store._read(secret_path, optional=True)
-        base = os.environ.get(provider.get("baseURLEnv") or "") or provider.get("baseURL")
-        key = os.environ.get(provider.get("apiKeyEnv") or "") or (
-            ((secrets.get("providers") or {}).get(name) or {}).get("apiKey"))
+        base, key = provider["baseURL"], provider["apiKey"]
         url = split_url(str(base or ""))
         if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or not key:
             raise ValueError("模型地址或凭据未配置")

@@ -8,6 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from modelHub.CloudGateway import CloudGateway
+from modelHub.ModelConfigStore import ModelConfigStore
+from unittest.mock import patch
+import os
 
 
 class CloudGatewayTests(unittest.TestCase):
@@ -35,18 +38,21 @@ class CloudGatewayTests(unittest.TestCase):
         thread.start()
         try:
             with tempfile.TemporaryDirectory() as folder:
-                gateway = CloudGateway(Path(folder), {
-                    "cloud": {"enabled": True, "providers": {
-                        "fixture": {"baseURL": "http://127.0.0.1:%d" % server.server_port}
-                    }}}
-                )
+                root = Path(folder)
+                (root / "modelConfig.json").write_text(json.dumps({"providers": {
+                    "fixture": {"baseURL": "http://127.0.0.1:%d/v1" % server.server_port,
+                                "models": [{"id": "fixture"}]}}}), encoding="utf-8")
+                with patch.dict(os.environ, {"SYNLOVE_MODEL_CONFIG_DIR": folder}):
+                    gateway = CloudGateway(root, {"cloud": {"enabled": True}}, ModelConfigStore(root))
 
                 class Handler:
                     """隔离 ModelHub 调用方。"""
                     command = "POST"
-                    path = "/fixture/v1/chat/completions"
+                    path = "/_model/fixture/chat/completions"
+                    client_address = ("127.0.0.1", 1)
                     headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
-                               "Content-Length": "25"}
+                               "Content-Length": str(len(json.dumps({"model": "fixture"}).encode("utf-8"))),
+                               "Host": "127.0.0.1"}
                     rfile = io.BytesIO(json.dumps({"model": "fixture"}).encode("utf-8"))
                     wfile = io.BytesIO()
 
@@ -63,7 +69,8 @@ class CloudGatewayTests(unittest.TestCase):
                         return
 
                 handler = Handler()
-                self.assertTrue(gateway.handle(handler))
+                with patch.dict(os.environ, {"SYNLOVE_MODEL_CONFIG_DIR": folder}):
+                    self.assertTrue(gateway.handle(handler))
                 self.assertEqual(handler.code, 200)
                 self.assertEqual(handler.wfile.getvalue(), b"data: ok\n\n")
         finally:
