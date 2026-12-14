@@ -42,7 +42,7 @@ class LlmRuntime:
     @contextlib.contextmanager
     def request_model(self):
         """无参数；请求全局资格后加载模型，完成或异常时统一刷新空闲计时。"""
-        with self.coordinator.request_slot(), self.lock:
+        with self.coordinator.request_slot(reclaim_idle=self.reclaim_idle), self.lock:
             self.busy = True
             try:
                 self.ensure_loaded()
@@ -87,6 +87,18 @@ class LlmRuntime:
                 self.process.kill()
                 self.process.wait(timeout=10)
         self.process = None
+
+    def reclaim_idle(self):
+        """无参数；在全局资格内尝试释放本实例驻留的空闲子进程，返回是否实际释放。"""
+        if not self.lock.acquire(False):
+            return False
+        try:
+            if self.process is None or self.process.poll() is not None:
+                return False
+            self.stop_process()
+            return True
+        finally:
+            self.lock.release()
 
     def unload_idle(self):
         """无参数；非阻塞尝试卸载，忙碌时明确返回False。"""

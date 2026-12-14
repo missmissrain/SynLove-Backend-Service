@@ -120,8 +120,8 @@ class GpuCoordinator:
         return tokens
 
     @contextlib.contextmanager
-    def request_slot(self):
-        """无参数；所有CPU/GPU模型共享执行资格，放行前验证同伴已卸载及内存余量。"""
+    def request_slot(self, reclaim_idle=None):
+        """reclaim_idle 为可选回调，基础内存余量不足时释放本服务的空闲驻留。"""
         self.refresh_config()
         registry_path = self.root / "config/gpuModels.json"
         if registry_path.is_file():
@@ -174,7 +174,7 @@ class GpuCoordinator:
             try:
                 self.current_key = key
                 self.state.mark_active(key, self.name, "releasingPeers")
-                self.ensure_memory(0)
+                self.ensure_memory(0, reclaim_idle=reclaim_idle)
                 self.state.mark_active(key, self.name, "running",
                                        memory=MemoryInspector().read_memory())
                 yield
@@ -275,8 +275,8 @@ class GpuCoordinator:
         except (OSError, ValueError):
             return False
 
-    def ensure_memory(self, need_mb, cold=False):
-        """need_mb为冷加载显存预算，cold允许CPU冷加载；暖机只检查基础余量，避免重复预留权重容量。"""
+    def ensure_memory(self, need_mb, cold=False, reclaim_idle=None):
+        """need_mb 为冷加载显存预算，cold 启用 CPU 冷加载预算，reclaim_idle 为可选的驻留释放回调。"""
         deadline = time.monotonic() + self.memory_seconds if self.memory_seconds > 0 else None
         policies = self.config.get("resourceBudgets", {})
         policy = dict(policies.get("default", {}))
@@ -307,6 +307,11 @@ class GpuCoordinator:
                 continue
             vram_ok = need_mb <= 0 or (free is not None and free >= need_mb)
             memory_ok = mem["availableRamMiB"] >= ram and mem["commitFreeMiB"] >= commit
+            if not memory_ok and reclaim_idle is not None:
+                reclaim = reclaim_idle
+                reclaim_idle = None
+                if reclaim():
+                    continue
             if not released and need_mb > 0 and not vram_ok and (
                     self.config.get("strictSingleModel", True) or
                     self.config.get("releaseIdlePeersBeforeLoad", True)):

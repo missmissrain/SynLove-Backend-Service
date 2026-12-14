@@ -159,6 +159,23 @@ class GpuResidencyTests(unittest.TestCase):
         self.assertTrue(item.unload_idle())
         proc.terminate.assert_called_once()
 
+    def test_llm_reclaims_idle_model_before_waiting_for_memory(self):
+        """无参数；驻留压低内存余量时释放一次，并在重新探测达标后冷加载。"""
+        item = self.make_llm()
+        resident = Mock()
+        resident.poll.return_value = None
+        item.process = resident
+        low = {"ok": True, "availableRamMiB": 900, "commitFreeMiB": 3500}
+        ready = {"ok": True, "availableRamMiB": 1300, "commitFreeMiB": 5000}
+        with patch("gpuRuntime.GpuCoordinator.MemoryInspector") as inspector, \
+             patch.object(item, "ensure_loaded") as reload:
+            inspector.return_value.read_memory.side_effect = [low, ready, ready, ready]
+            with item.request_model():
+                self.assertTrue(item.busy)
+                self.assertIsNone(item.process)
+                resident.terminate.assert_called_once()
+                reload.assert_called_once()
+
     def test_llm_expiry_terminates_only_owned_child(self):
         """无参数；600秒空闲后只停止本实例创建的模型子进程。"""
         item = self.make_llm()
