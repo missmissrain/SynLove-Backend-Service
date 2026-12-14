@@ -185,9 +185,9 @@ class StreamingAsrServer:
                     ws.send(json.dumps({"text": text, "mode": "2pass-online",
                                         "is_final": False}, ensure_ascii=False))
                 if self.endpoint(stream):
-                    final = self.recognizer.get_result(stream)
-                    if final and final != last:
-                        ws.send(json.dumps({"text": final, "mode": "2pass-final",
+                    # 句尾事件携带终态，即使正文与刚发送的 partial 相同。
+                    if text:
+                        ws.send(json.dumps({"text": text, "mode": "2pass-final",
                                             "is_final": True}, ensure_ascii=False))
                     self.reset(stream)
                     last = ""
