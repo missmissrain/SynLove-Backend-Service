@@ -13,10 +13,11 @@ export class BusinessHttpAdapter {
   make_handler(): capability_handler {
     return async ctx => {
       const input = ctx.input || {};
-      const method = String(input.method || 'GET');
-      const path = String(input.path || '');
       const plugin = this.cfg.mode === 'synlove-plugin';
-      if (plugin && !['video', 'webCollection'].includes(this.name))
+      const weather = plugin && this.name === 'plugins';
+      const method = weather ? 'POST' : String(input.method || 'GET');
+      const path = weather ? '/mcp' : String(input.path || '');
+      if (plugin && !weather && !['video', 'webCollection'].includes(this.name))
         return { error: 'invalid_plugin_capability' };
       // facts角色只承载已归属Facts的通知状态，不能借此调用旧业务执行或系统管理路径。
       const read = method === 'GET' && (plugin
@@ -34,11 +35,18 @@ export class BusinessHttpAdapter {
       if (base.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname) ||
           base.username || base.password) return { error: 'invalid_business_upstream' };
       const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (ctx.traceparent) headers.traceparent = ctx.traceparent;
       const key = this.cfg.apiKeyEnv ? process.env[this.cfg.apiKeyEnv] : '';
       if (key) headers.authorization = `Bearer ${key}`;
       let body: string | Buffer | undefined;
       if (method === 'POST') {
-        if (path.startsWith('/v1/files?')) {
+        if (weather) {
+          const rpc = input.mcp;
+          if (rpc?.jsonrpc !== '2.0' || rpc.method !== 'tools/call' ||
+              !['weather_search', 'weather_forecast'].includes(rpc.params?.name))
+            return { error: 'invalid_weather_tool' };
+          body = JSON.stringify(rpc);
+        } else if (path.startsWith('/v1/files?')) {
           if (ctx.uploads.length !== 1) return { error: 'one_upload_required' };
           body = ctx.uploads[0].data;
           headers['content-type'] = 'application/octet-stream';
@@ -54,12 +62,13 @@ export class BusinessHttpAdapter {
         }
       }
       if (ctx.cancelled()) return { error: 'cancelled' };
-      const target = plugin && path === '/mcp'
+      const target = weather ? '/mcp/weather' : plugin && path === '/mcp'
         ? `/mcp/${this.name === 'video' ? 'video' : 'crawler'}` : path;
       const res = await fetch(new URL(target, base.origin), {
         method, headers, body, redirect: 'error',
         signal: AbortSignal.timeout(this.cfg.timeoutMs || 30000),
       });
+      if (weather && !res.ok) return { error: `weather_http_${res.status}` };
       if (path.startsWith('/v1/files/') && res.ok) {
         let size = 0;
         let pending: Buffer | null = null;
@@ -89,6 +98,11 @@ export class BusinessHttpAdapter {
       let json: unknown;
       try { json = JSON.parse(data.toString('utf8')); }
       catch { return { error: 'invalid_business_json' }; }
+      if (weather) {
+        if (!json || typeof json !== 'object' || Array.isArray(json))
+          return { error: 'invalid_weather_json' };
+        return { payload: json as Record<string, unknown> };
+      }
       return { payload: { status: res.status, body: json, service: this.name } };
     };
   }

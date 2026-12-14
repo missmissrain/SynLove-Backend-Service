@@ -234,7 +234,7 @@ export function load_node_config(file: string | null = path.join(project_root(),
   // 模型与插件能力必须使用统一服务目录；配置文件只保存 Hub 身份和能力声明。
   const service_file = process.env.SYNLOVE_SERVICE_CONFIG || raw.serviceConfigFile;
   const model_caps = ['chat', 'tts', 'asr'];
-  const plugin_caps = ['webCollection', 'video'];
+  const plugin_caps = ['webCollection', 'video', 'plugins'];
   const needs_catalog = capabilities.some(cap => [...model_caps, ...plugin_caps].includes(cap.name));
   if (needs_catalog && !service_file)
     throw new Error('模型和插件节点必须登记 SYNLOVE_SERVICE_CONFIG 统一服务目录');

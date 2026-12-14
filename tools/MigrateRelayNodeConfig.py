@@ -1,7 +1,7 @@
 """功能：显式迁移后台出站节点配置中的退役业务能力。
 
 实现：保留 Hub 身份与令牌，删除旧抓取、计划注册和插件端点副本；插件地址由统一服务目录注入。
-注册参数：--config 为私有 node.json；--plugins-key-env 默认为 SYNLOVE_PLUGINS_API_KEY；--apply 默认关闭。
+注册参数：--config 为私有 node.json；--plugins-key-env 默认为 SYNLOVE_PLUGINS_API_KEY；--enable-weather 登记天气；--apply 默认关闭。
 """
 
 import argparse
@@ -17,14 +17,15 @@ class MigrateRelayNodeConfig:
     """只修改出站业务能力表，不改变私有 Hub 凭据或节点身份。"""
 
     RETIRED = frozenset(("crawlerCenter", "scheduler"))
-    PLUGINS = frozenset(("webCollection", "video"))
+    PLUGINS = frozenset(("webCollection", "video", "plugins"))
 
-    def __init__(self, config, plugins_key_env="SYNLOVE_PLUGINS_API_KEY"):
-        """config 为私有节点配置；plugins_key_env 为所属插件服务凭据环境变量名。"""
+    def __init__(self, config, plugins_key_env="SYNLOVE_PLUGINS_API_KEY", enable_weather=False):
+        """config 为私有配置；plugins_key_env 为鉴权变量；enable_weather 控制是否登记天气。"""
         self.config = Path(config).resolve()
         if not plugins_key_env or not plugins_key_env.replace("_", "").isalnum():
             raise ValueError("插件凭据环境变量名无效")
         self.key_env = plugins_key_env
+        self.enable_weather = enable_weather
 
     def plan(self):
         """无参数；读取现有配置并返回脱敏的变更摘要及待写内容，不修改文件。"""
@@ -41,6 +42,12 @@ class MigrateRelayNodeConfig:
         for name in self.RETIRED:
             workers.pop(name, None)
         changed = []
+        if self.enable_weather and "plugins" not in names:
+            if "plugins" in workers:
+                raise ValueError("存在未登记的 plugins worker")
+            data["capabilities"].append({"name": "plugins", "priority": 10, "concurrency": 4})
+            workers["plugins"] = {}
+            names.append("plugins")
         for name in self.PLUGINS & set(names):
             worker = workers.get(name)
             if not isinstance(worker, dict):
@@ -87,8 +94,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--plugins-key-env", default="SYNLOVE_PLUGINS_API_KEY")
+    parser.add_argument("--enable-weather", action="store_true")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
-    migration = MigrateRelayNodeConfig(args.config, args.plugins_key_env)
+    migration = MigrateRelayNodeConfig(args.config, args.plugins_key_env, args.enable_weather)
     result = migration.apply() if args.apply else migration.plan()[1]
     print(json.dumps(result, ensure_ascii=False))

@@ -7,10 +7,12 @@
   "logFile":"logs/businessNode.log",
   "capabilities":[
     {"name":"webCollection","priority":10,"concurrency":4},
+    {"name":"plugins","priority":10,"concurrency":4},
     {"name":"video","priority":10,"concurrency":4}
   ],
   "workers":{
     "webCollection":{"mode":"synlove-plugin","apiKeyEnv":"SYNLOVE_PLUGINS_API_KEY"},
+    "plugins":{"mode":"synlove-plugin","apiKeyEnv":"SYNLOVE_PLUGINS_API_KEY"},
     "video":{"mode":"synlove-plugin","apiKeyEnv":"SYNLOVE_PLUGINS_API_KEY"}
   }
 }
