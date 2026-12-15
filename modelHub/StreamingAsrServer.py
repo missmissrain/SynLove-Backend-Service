@@ -3,7 +3,7 @@
 功能：
 - 监听配置提供的本机 WebSocket 端口，接收 16kHz 单声道 16bit PCM 帧；
 - 用 sherpa-onnx 流式模型做增量解码，边收边返回 partial 文本；
-- 收到 `{"is_speaking": false}` 或检测到句尾时返回 final 文本，并重置本轮会话；
+- 收到 `{"is_speaking": false}` 或检测到句尾时返回 final 文本，并通过 finalReason 区分整段录音完成与中间分句；
 - 不保存原始音频，不改变模型权重。
 
 注册参数（均来自 config/voiceConfig.json 或命令行）：
@@ -175,7 +175,8 @@ class StreamingAsrServer:
                         # 句尾必须回一条 final，即使文本与最后一个 partial 相同。
                         text = self.finish(stream)
                         ws.send(json.dumps({"text": text or "", "mode": "2pass-final",
-                                            "is_final": True}, ensure_ascii=False))
+                                            "is_final": True, "finalReason": "input_finished"},
+                                           ensure_ascii=False))
                         self.reset(stream)
                         last = ""
                     continue
@@ -188,7 +189,8 @@ class StreamingAsrServer:
                     # 句尾事件携带终态，即使正文与刚发送的 partial 相同。
                     if text:
                         ws.send(json.dumps({"text": text, "mode": "2pass-final",
-                                            "is_final": True}, ensure_ascii=False))
+                                            "is_final": True, "finalReason": "endpoint"},
+                                           ensure_ascii=False))
                     self.reset(stream)
                     last = ""
         except Exception as error:  # 单连接异常不影响服务本身
