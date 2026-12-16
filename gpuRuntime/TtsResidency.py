@@ -37,8 +37,8 @@ class TtsResidency:
 
     @contextlib.contextmanager
     def request_slot(self):
-        """无参数；先取得全局锁再进入现有请求锁，排队请求不能阻止闲置模型让位。"""
-        with self.coordinator.request_slot(), self.lock:
+        """无参数；先取得全局锁，内存压迫时仅卸载空闲的自身模型，再取得请求锁。"""
+        with self.coordinator.request_slot(reclaim_idle=self.unload_idle), self.lock:
             if self.state["runtime"] is None and self.needed_memory() > 0:
                 self.coordinator.ensure_memory(self.needed_memory())
             yield

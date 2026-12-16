@@ -94,10 +94,12 @@ python tools\speak.py "长文……" --instruction "温柔自信的年轻女性"
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | 是否已加载、设备、空闲显存 |
-| POST | `/v1/audio/speech` | 标准合成请求 → 音频字节，可跨机使用 |
+| GET | `/health` | 模型加载与忙碌状态、设备、可用显存及 `streamingFormats` |
+| POST | `/v1/audio/speech` | 默认返回 WAV。设置 `stream=true` 和 `response_format="pcm"` 可接收分块 PCM |
 | POST | `/speak` | `{"text","instruction","cfgScale","maxChars","refAudio","refText","seed"}` → `{"ok","path","duration","chunks"}` |
 | POST | `/unload` | 立刻退出进程（释放显存） |
+
+流式响应使用 `audio/pcm`，样本为小端 16 位单声道，采样率从 `X-Sample-Rate` 读取。合成槽释放后发送 HTTP 结束块。调用方取消时关闭连接，服务在下一次生成音频块时回收该次推理。双引导仍按其原生合成段输出。
 
 服务参数：`--port 7862 --ckpt <权重> --idle-seconds 600 --out-dir runtime/tts --max-chars 120 --max-total-chars 3000 --exit-after-request 1`
 
@@ -111,5 +113,5 @@ python tools\speak.py "长文……" --instruction "温柔自信的年轻女性"
 ## 已知边界
 
 - 只支持单路合成（同一时刻一个请求），并发会排队；
-- 输出是 24kHz wav；要发微信/QQ 需自己转 mp3（`ffmpeg -i x.wav -codec:a libmp3lame -b:a 64k x.mp3`）；
+- 常规输出为 24 kHz WAV；要发微信/QQ 需自己转 mp3（`ffmpeg -i x.wav -codec:a libmp3lame -b:a 64k x.mp3`）；
 - 低显存设备可使用量化或混合加载，但速度和稳定性需结合实际依赖、权重与业务负载验证；普通全量 GPU 模式不适合直接套用。

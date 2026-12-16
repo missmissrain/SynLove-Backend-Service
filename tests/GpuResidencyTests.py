@@ -143,6 +143,18 @@ class GpuResidencyTests(unittest.TestCase):
         with self.coordinator.request_slot():
             pass
 
+    def test_tts_reclaims_own_idle_runtime_under_memory_pressure(self):
+        """无参数；TTS 等待下一请求时回收自身空闲模型，再重新检查资源。"""
+        item = self.make_tts()
+        low = {"ok": True, "availableRamMiB": 700, "commitFreeMiB": 5000}
+        ready = {"ok": True, "availableRamMiB": 2200, "commitFreeMiB": 6500}
+        with patch("gpuRuntime.GpuCoordinator.MemoryInspector") as inspector, \
+             patch.object(self.coordinator, "free_memory", return_value=6000):
+            inspector.return_value.read_memory.side_effect = lambda: ready if item.state["runtime"] is None else low
+            with item.request_slot():
+                self.assertIsNone(item.state["runtime"])
+                self.assertTrue(item.lock.locked())
+
     def test_llm_busy_protection_and_completion_clock(self):
         """无参数；生成期拒绝让位，生成完成才刷新空闲时钟，热请求复用所属进程。"""
         item = self.make_llm()

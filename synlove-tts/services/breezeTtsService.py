@@ -9,7 +9,7 @@ Breeze-TTS-2 语音合成服务（本地 HTTP，懒加载 + 长文本分段 + �
 - 与LLM共享跨进程执行锁；显存不足时立即请求空闲同伴卸载，不打断正在推理的任务。
 
 接口：
-    POST /v1/audio/speech   OpenAI 风格 JSON，返回 WAV 字节；支持 Bearer 鉴权
+    POST /v1/audio/speech   OpenAI 风格 JSON；默认 WAV，stream=true 且 response_format=pcm 时分块写回。
     GET  /health            是否已加载、设备、空闲显存
     POST /speak             {"text": "...", "instruction": "...", "cfgScale": 4, "maxChars": 120}
                             → {"ok":true, "path":"...wav", "duration":秒, "chunks":段数}
@@ -26,9 +26,12 @@ Breeze-TTS-2 语音合成服务（本地 HTTP，懒加载 + 长文本分段 + �
 """
 
 import argparse
+from contextlib import closing, ExitStack
 import json
 import os
 import re
+import select
+import socket
 import sys
 import threading
 import time
@@ -456,8 +459,9 @@ def split_text(text, max_chars):
     return chunks
 
 
-def speak(text, instruction, ref_audio, ref_text, cfg_scale, seed, max_chars, ref_scale=None, ins_scale=None):
-    """分段合成后拼接，返回 (wav 路径, 时长秒, 段数)。"""
+def speak(text, instruction, ref_audio, ref_text, cfg_scale, seed, max_chars, ref_scale=None, ins_scale=None,
+          on_audio=None):
+    """text 等参数沿用原合成，on_audio 可接收音频增量；返回（文件路径或 None，秒数，段数）。"""
     import numpy as np  # noqa: PLC0415
     import soundfile as sf  # noqa: PLC0415
     from breeze_infer.runtime import set_all_seeds  # noqa: PLC0415
@@ -470,6 +474,7 @@ def speak(text, instruction, ref_audio, ref_text, cfg_scale, seed, max_chars, re
     gap = np.zeros(int(_state["sample_rate"] * 0.25), dtype=np.float32)
 
     pieces = []
+    emitted = 0
     total_started = time.time()
     for index, chunk in enumerate(chunks):
         request_id = f"req-{index}-{uuid.uuid4().hex[:6]}"
@@ -492,30 +497,48 @@ def speak(text, instruction, ref_audio, ref_text, cfg_scale, seed, max_chars, re
             guidance_scale_ref=ref_scale,
             guidance_scale_ins=ins_scale,
         )
-        if ref_scale is not None:
-            log(f"双引导 {request_id}: ref={ref_scale}, ins={ins_scale}, seed={int(seed) + index}")
-            audio_parts = [BreezeDualGuidance(runtime, ref_scale, ins_scale).generate_audio(
-                inputs, request_id, int(seed) + index, _state['out_dir'])]
+        samples = 0
+        with ExitStack() as stack:
+            if ref_scale is not None:
+                log(f"双引导 {request_id}: ref={ref_scale}, ins={ins_scale}, seed={int(seed) + index}")
+                batch = BreezeDualGuidance(runtime, ref_scale, ins_scale).generate_audio(
+                    inputs, request_id, int(seed) + index, _state["out_dir"])
+                audio_parts = (batch,)
+            else:
+                chunks_iter = stack.enter_context(closing(runtime.iter_audio_chunks(
+                    inputs, request_id=request_id, seed=int(seed) + index)))
+                audio_parts = (piece.audio for piece in chunks_iter)
+            for part in audio_parts:
+                audio = np.asarray(part, dtype=np.float32).reshape(-1)
+                if not audio.size:
+                    continue
+                if not samples and emitted:
+                    if on_audio is None:
+                        pieces.append(gap)
+                    else:
+                        on_audio(gap)
+                    emitted += gap.size
+                if on_audio is None:
+                    pieces.append(audio)
+                else:
+                    on_audio(audio)
+                samples += audio.size
+                emitted += audio.size
+        if samples:
+            log(f"第 {index + 1}/{len(chunks)} 段完成：{len(chunk)} 字，"
+                f"{samples / _state['sample_rate']:.1f}s，用时 {time.time() - started:.1f}s")
         else:
-            audio_parts = []
-            for piece in runtime.iter_audio_chunks(inputs, request_id=request_id, seed=int(seed) + index):
-                audio_parts.append(piece.audio)
-        if not audio_parts:
             log(f"第 {index + 1}/{len(chunks)} 段没有生成音频，跳过：{chunk[:20]}")
-            continue
-        audio = np.concatenate([np.asarray(item).reshape(-1) for item in audio_parts]).astype(np.float32)
-        pieces.append(audio)
-        pieces.append(gap)
-        log(f"第 {index + 1}/{len(chunks)} 段完成：{len(chunk)} 字，{len(audio) / _state['sample_rate']:.1f}s，"
-            f"用时 {time.time() - started:.1f}s")
 
-    if not pieces:
+    if not emitted:
         raise RuntimeError("所有分段都合成失败")
-    merged = np.concatenate(pieces[:-1])  # 去掉最后一段尾部的静音
+    duration = emitted / float(_state["sample_rate"])
+    if on_audio is not None:
+        return None, duration, len(chunks)
+    merged = np.concatenate(pieces)
     os.makedirs(_state["out_dir"], exist_ok=True)
     path = os.path.join(_state["out_dir"], f"tts-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.wav")
     sf.write(path, merged, _state["sample_rate"], subtype="PCM_16")
-    duration = len(merged) / float(_state["sample_rate"])
     log(f"合成完成：{os.path.basename(path)} 共 {len(chunks)} 段 / {duration:.1f}s，总用时 {time.time() - total_started:.1f}s")
     return path, duration, len(chunks)
 
@@ -547,8 +570,9 @@ class Handler(AudioHttp):
                 "dualGuidanceVersion": 1,
                 "guidanceParameters": ["cfgScale", "cfgScaleRef", "cfgScaleIns"],
                 "protocol": 1,
+                "streamingFormats": ["pcm"],
                 "loaded": _state["runtime"] is not None,
-                "busy": _state["busy"],
+                "busy": _state["busy"] or self.request_lock.locked(),
                 "keepAliveSeconds": self.residency.coordinator.idle_seconds,
                 "idleSeconds": round(max(0, time.time() - _state["last_active"]), 2),
                 "lastUnload": _state.get("last_unload"),
@@ -593,22 +617,56 @@ class Handler(AudioHttp):
                 "request_received", taskId=self.headers.get("X-Request-ID", ""),
                 route=route)
             with self.residency.request_slot():
-                return self.handle_synthesis(route)
+                stream_task = self.handle_synthesis(route)
+            if stream_task:
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (ConnectionError, socket.timeout):
+                    _state["diagnostics"].write_event("synthesis_disconnected", taskId=stream_task,
+                                                      bytesSent=self.pcm_bytes)
         except TimeoutError:
             self.close_connection = True
             return self._reply(503, {"ok": False, "error": "GPU等待超时，未打断其他任务"})
 
+    def send_pcm(self, audio):
+        """audio 为本次生成的单声道 float32 样本；编码为小端 PCM16 并立即发送 HTTP 分块。"""
+        import numpy as np
+
+        if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+            raise BrokenPipeError("PCM 调用方已关闭连接")
+        raw = np.floor(np.clip(audio * 32768, -32768, 32767)).astype("<i2").tobytes()
+        self.pcm_bytes += len(raw)
+        if self.pcm_bytes > 32 * 1024 * 1024:
+            raise ValueError("音频结果超过 32 MiB")
+        if not self.pcm_started:
+            self.protocol_version = "HTTP/1.1"
+            self.close_connection = True
+            self.pcm_started = True
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/pcm")
+            self.send_header("X-Sample-Rate", str(_state["sample_rate"]))
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+        self.wfile.write(f"{len(raw):x}\r\n".encode("ascii") + raw + b"\r\n")
+        self.wfile.flush()
+
     def handle_synthesis(self, route):
         """route为已鉴权合成路由；取得跨模型资格后沿用原有推理和音频返回。"""
         ref = None
+        self.pcm_started = False
+        self.pcm_bytes = 0
+        streaming = False
         task_id = self.headers.get("X-Request-ID", "") or uuid.uuid4().hex
         try:
             payload = self.read_json()
             _state["diagnostics"].record_request(task_id, payload)
             ref_scale, ins_scale = BreezeDualGuidance.validate_payload(payload)
             binary = route != "/speak"
-            if binary and payload.get("response_format", "wav") != "wav":
-                raise ValueError("Breeze 服务只支持 response_format=wav")
+            streaming = binary and payload.get("stream") is True and payload.get("response_format") == "pcm"
+            if binary and not streaming and payload.get("response_format", "wav") != "wav":
+                raise ValueError("Breeze 支持 WAV 或 stream=true 的 PCM")
             if binary and payload.get("refAudio"):
                 raise ValueError("跨进程接口请使用 refAudioBase64 上传参考音频")
             if payload.get("refAudioBase64"):
@@ -626,6 +684,9 @@ class Handler(AudioHttp):
                 raise ValueError(
                     f"文本过长（{len(text)} 字），单次上限 {_state['max_total_chars']} 字；请分段调用。"
                 )
+            max_chars = int(payload.get("maxChars") or _state["max_chars"])
+            if max_chars < 1:
+                raise ValueError("maxChars 必须大于零")
             _state["busy"] = True
             _state["last_active"] = time.time()
             try:
@@ -636,18 +697,18 @@ class Handler(AudioHttp):
                 payload.get("refText"),
                 float(payload.get("cfgScale") or 1.0),  # 官方默认 1.0；>1 需模板带 negative prompt
                 int(payload.get("seed") or 42),
-                int(payload.get("maxChars") or _state["max_chars"]),
-                ref_scale, ins_scale,
+                max_chars,
+                ref_scale, ins_scale, on_audio=self.send_pcm if streaming else None,
                 )
             finally:
                 _state["busy"] = False
             _state["last_active"] = time.time()
             _state["diagnostics"].write_event(
                 "synthesis_complete", taskId=task_id, seconds=duration,
-                chunks=count, file=os.path.basename(path))
-            if binary:
+                chunks=count, file=os.path.basename(path) if path else None, streaming=streaming)
+            if binary and not streaming:
                 self.reply_audio(path)
-            else:
+            elif not binary:
                 self._reply(200, {"ok": True, "path": path, "duration": duration,
                                          "chunks": count, "sampleRate": _state["sample_rate"]})
             # 显卡宝贵：回完就退出，下次用再加载
@@ -657,15 +718,27 @@ class Handler(AudioHttp):
                 except OSError:
                     pass
                 threading.Timer(2.0, lambda: os._exit(0)).start()
+            return task_id if streaming else None
+        except (ConnectionError, socket.timeout):
+            if not streaming:
+                raise
+            self.close_connection = True
+            _state["diagnostics"].write_event("synthesis_disconnected", taskId=task_id,
+                                              bytesSent=self.pcm_bytes)
             return
         except ValueError as error:
             self.close_connection = True
+            if self.pcm_started:
+                _state["diagnostics"].write_event("synthesis_error", taskId=task_id, errorType=type(error).__name__)
+                return
             return self._reply(400, {"ok": False, "error": str(error)})
         except Exception as error:  # noqa: BLE001
             _state["diagnostics"].write_event(
                 "synthesis_error", taskId=task_id, errorType=type(error).__name__,
                 traceback=traceback.format_exc())
             log("合成失败：" + traceback.format_exc())
+            if self.pcm_started:
+                return
             return self._reply(500, {"ok": False, "error": f"{type(error).__name__}: {error}"})
         finally:
             if ref:
