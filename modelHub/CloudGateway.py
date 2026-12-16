@@ -27,8 +27,17 @@ class CloudGateway:
         self.cloud = config.get("cloud") or {}
         self.enabled = bool(self.cloud.get("enabled", True))
         self.store = store
-        if self.cloud.get("providers"):
-            raise ValueError("请先迁移旧 cloud.providers，再启动 Models")
+        legacy = self.cloud.get("providers")
+        if legacy:
+            if not isinstance(legacy, dict):
+                raise ValueError("旧 cloud.providers 必须是对象，无法迁移")
+            registered = {item.get("id") for item in store.models().get("providers", [])}
+            missing = sorted(str(name) for name in legacy if name not in registered)
+            if missing:
+                raise ValueError("旧 cloud.providers 尚未迁入 modelConfig.json：" + ",".join(missing))
+            self.legacy_provider_names = sorted(str(name) for name in legacy)
+        else:
+            self.legacy_provider_names = []
         usage_path = Path(os.environ.get("MODELHUB_USAGE", self.root / "runtime" / "modelHub" / "usage.jsonl"))
         self.meter = UsageMeter(usage_path, int(self.cloud.get("usageRetentionDays", 30)))
         self.timeout = float(self.cloud.get("timeoutSeconds", 600))
