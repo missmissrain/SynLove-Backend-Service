@@ -112,6 +112,8 @@ class StreamingAsrServer:
         """stream 为识别流；补尾并返回最终文本。"""
         self.ensure_model()
         with self.lock:
+            # 补齐解码器需要的尾帧，避免客户端恰好在末字处结束时丢字。
+            stream.accept_waveform(self.sample_rate, np.zeros(self.sample_rate // 2, dtype=np.float32))
             stream.input_finished()
             while self.recognizer.is_ready(stream):
                 self.recognizer.decode_stream(stream)
