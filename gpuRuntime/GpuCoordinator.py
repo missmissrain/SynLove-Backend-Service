@@ -136,7 +136,9 @@ class GpuCoordinator:
                 file.write(b"\0")
                 file.flush()
             wait = self.config.get("llmSlotWaitSeconds", self.wait_seconds) if self.name == "llm" else self.wait_seconds
-            deadline = time.monotonic() + float(wait) if float(wait) > 0 else None
+            # 0 表示不等待，必须在第一次无法取得锁时立即失败；不能用 None
+            # 表示 0，否则生产配置会把请求永久挂在队列里。
+            deadline = time.monotonic() + max(0.0, float(wait))
             try:
                 while True:
                     file.seek(0)
@@ -277,7 +279,8 @@ class GpuCoordinator:
 
     def ensure_memory(self, need_mb, cold=False, reclaim_idle=None):
         """need_mb 为冷加载显存预算，cold 启用 CPU 冷加载预算，reclaim_idle 为可选的驻留释放回调。"""
-        deadline = time.monotonic() + self.memory_seconds if self.memory_seconds > 0 else None
+        # 0 表示不等待资源；正数才是等待预算。None 会造成资源不足时无限循环。
+        deadline = time.monotonic() + max(0.0, float(self.memory_seconds))
         policies = self.config.get("resourceBudgets", {})
         policy = dict(policies.get("default", {}))
         if need_mb > 0 or cold:

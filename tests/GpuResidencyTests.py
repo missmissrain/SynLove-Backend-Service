@@ -83,6 +83,17 @@ class GpuResidencyTests(unittest.TestCase):
                 self.coordinator.ensure_memory(5000)
             proc.assert_not_called()
 
+    def test_zero_memory_wait_fails_fast_instead_of_hanging(self):
+        """无参数；资源等待配置为0时立即返回资源不足，不能形成永久排队。"""
+        self.coordinator.memory_seconds = 0
+        with patch.object(self.coordinator, "free_memory", return_value=500), \
+             patch.object(self.coordinator, "release_peer", return_value=False):
+            started = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                self.coordinator.ensure_memory(5000)
+            self.assertLess(time.monotonic() - started, 1.0)
+
+
     def test_real_cross_process_exclusion_and_crash_release(self):
         """无参数；另一个Python持锁时阻塞，持锁进程结束后操作系统自动释放锁。"""
         code = (
