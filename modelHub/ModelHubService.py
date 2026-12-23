@@ -76,11 +76,13 @@ class ModelHubService:
     def _request_json(self, url: str, method: str = "GET", token_env: str = "", timeout: float = 5.0) -> dict[str, Any]:
         """url 为回环管理接口；method 为 GET/POST；token_env 为可选鉴权环境变量名。"""
         headers = {"Accept": "application/json"}
-        token = (os.environ.get(token_env, "") or self.secret_values.get(token_env, "")) if token_env else ""
+        # 私有 env 文件是服务器部署的密钥事实源；优先它，避免长期运行的父进程环境变量过期。
+        token = (self.secret_values.get(token_env, "") or os.environ.get(token_env, "")) if token_env else ""
         if token:
             headers["Authorization"] = "Bearer " + token
         try:
-            client = JsonHttpClient(base="", timeout=timeout, limit=1024 * 1024,
+            # token=None 让显式 Authorization 头保留下来；默认空 token 会覆盖为 Bearer 空串。
+            client = JsonHttpClient(base="", token=None, timeout=timeout, limit=1024 * 1024,
                                     proxy=False, redirect=False)
             status, raw = client.request_response(
                 method, url, b"{}" if method == "POST" else None,
