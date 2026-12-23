@@ -1,8 +1,8 @@
 {
   "fastBackbone": false,
-  "fp32Attention": true,
+  "fp32Attention": false,
   "attentionDevice": "cuda",
-  "cudaLaunchBlocking": true,
+  "cudaLaunchBlocking": false,
   "diagnosticFolder": "runtime/diagnostics",
-  "description": "稳定性模式：保留GPU和CPU混合加载，关闭可回退的CUDA Graph加速；不修改声音引导。"
+  "description": "稳定性模式：保留GPU和CPU混合加载，关闭CUDA Graph并关闭逐算子同步；保持证书、声音引导和采样参数不变。"
 }
