@@ -40,7 +40,6 @@ class AudioHttp(BaseHTTPRequestHandler):
         """拒绝后有界排空已发送正文，避免 Windows TCP 关闭将 401 变成连接重置。"""
         try:
             self.wfile.flush()
-            self.connection.shutdown(socket.SHUT_WR)
             self.connection.settimeout(0.2)
             length = int(self.headers.get("Content-Length", "0"))
             if 0 < length <= self.max_body:
@@ -49,6 +48,7 @@ class AudioHttp(BaseHTTPRequestHandler):
                     if not chunk:
                         break
                     length -= len(chunk)
+            self.connection.shutdown(socket.SHUT_WR)
         except (OSError, ValueError):
             pass
 
